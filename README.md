@@ -12,7 +12,8 @@ Un solo `.exe`, nessun server, nessun account.
 
 La barra in alto nella finestra (passa il mouse sulla lineetta) mostra il ritardo di andata e
 ritorno, gli altri schermi, lo schermo intero e la disconnessione. Finché la finestra è attiva la
-tastiera va all'altro PC, compresi Win e Alt+Tab; per uscire usa il mouse.
+tastiera va all'altro PC, compresi Win e Alt+Tab; per uscire usa il mouse. L'altro PC usa la
+stessa disposizione di tastiera di quello da cui scrivi, e alla fine torna alla sua.
 
 **Appunti.** Testo, immagini e file copiati su un PC (Ctrl+C) si incollano sull'altro (Ctrl+V).
 Per immagini e file aspetta l'avviso *Appunti pronti*. I file incollati passano da una cartella

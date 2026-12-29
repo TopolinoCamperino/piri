@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 
 pub const PORT: u16 = 47110;
-pub const HELLO: [u8; 5] = *b"PIRI\x03";
+pub const HELLO: [u8; 5] = *b"PIRI\x04";
 
 /// Che cosa vuole chi si collega: un byte dopo HELLO.
 pub const SESSION: u8 = 0;
@@ -56,6 +56,8 @@ pub enum Up {
     Screen { index: u8 },
     Ping,
     Clipboard(String),
+    /// La disposizione di tastiera di chi controlla (KLID di Windows).
+    Layout(u32),
 }
 
 /// Da chi viene controllato a chi controlla.
@@ -118,6 +120,7 @@ impl Up {
             Up::Screen { index } => write_frame(w, 7, &[&[index]]),
             Up::Ping => write_frame(w, 8, &[]),
             Up::Clipboard(ref text) => write_frame(w, 9, &[text.as_bytes()]),
+            Up::Layout(id) => write_frame(w, 10, &[&id.to_le_bytes()]),
         }
     }
 
@@ -139,6 +142,7 @@ impl Up {
             (7, &[index]) => Up::Screen { index },
             (8, []) => Up::Ping,
             (9, _) => Up::Clipboard(text(b)?),
+            (10, &[a, b, c, d]) => Up::Layout(u32::from_le_bytes([a, b, c, d])),
             _ => return Err(bad("evento sconosciuto")),
         })
     }
@@ -193,6 +197,7 @@ mod tests {
             Up::Screen { index: 2 },
             Up::Ping,
             Up::Clipboard("perché 🙂".into()),
+            Up::Layout(0x0001_0409),
         ];
         let mut buf = Vec::new();
         all.iter().for_each(|m| m.write(&mut buf).unwrap());

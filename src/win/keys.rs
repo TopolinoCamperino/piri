@@ -11,7 +11,9 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Input::{
-            KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_PACKET},
+            KeyboardAndMouse::{
+                GetKeyboardLayoutNameW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_PACKET,
+            },
             RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices,
         },
         WindowsAndMessaging::*,
@@ -78,6 +80,20 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     }
 }
 
+/// Windows segna lo Shift destro (0x36) come tasto "esteso", ma ripetuto così l'altro PC
+/// lo ignora: con quello Shift non uscirebbero né maiuscole né simboli.
+fn extended(scan: u32, flag: bool) -> bool {
+    flag && scan != 0x36
+}
+
+/// La disposizione di tastiera (per esempio 0x0410, italiana) della finestra che chiama.
+pub fn layout() -> Option<u32> {
+    let mut name = [0u16; 9];
+    // SAFETY: il buffer ha i nove caratteri richiesti.
+    unsafe { GetKeyboardLayoutNameW(&mut name) }.ok()?;
+    u32::from_str_radix(&String::from_utf16_lossy(&name[..8]), 16).ok()
+}
+
 /// Vero se il tasto è stato inviato all'altro PC e non deve agire qui.
 fn handle(k: &KBDLLHOOKSTRUCT) -> bool {
     if k.dwExtraInfo == TAG || k.vkCode == VK_PACKET.0 as u32 {
@@ -92,6 +108,7 @@ fn handle(k: &KBDLLHOOKSTRUCT) -> bool {
         scan = v & 0xff;
         ext = v & 0xff00 == 0xe000;
     }
+    ext = extended(scan, ext);
     let down = !k.flags.contains(LLKHF_UP);
     // SAFETY: nessun argomento.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
@@ -127,4 +144,21 @@ fn handle(k: &KBDLLHOOKSTRUCT) -> bool {
     if down { s.held.insert(id) } else { s.held.remove(&id) };
     s.owner = front;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_shift_is_not_an_extended_key() {
+        assert!(!extended(0x36, true) && !extended(0x2a, false));
+        // Ctrl e Alt destri e le frecce restano estesi.
+        assert!(extended(0x1d, true) && extended(0x38, true) && extended(0x48, true));
+    }
+
+    #[test]
+    fn the_layout_of_this_pc_is_read() {
+        assert!(layout().is_some());
+    }
 }

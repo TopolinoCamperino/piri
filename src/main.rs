@@ -45,6 +45,8 @@ struct Viewer {
     transfer: Option<Arc<AtomicBool>>,
     /// File in attesa del proprio turno.
     queue: Vec<PathBuf>,
+    /// Controlla se qui è cambiata la disposizione della tastiera.
+    layout: Timer,
 }
 
 /// Tutto ciò che appartiene al thread dell'interfaccia.
@@ -238,7 +240,7 @@ fn open_viewer(id: String, name: String, ip: IpAddr) {
         return;
     }
     accept_drops(&window, &id);
-    APP.with_borrow_mut(|a| a.viewers.insert(id, Viewer { window, link, handle: 0, ip, transfer: None, queue: Vec::new() }));
+    APP.with_borrow_mut(|a| a.viewers.insert(id, Viewer { window, link, handle: 0, ip, transfer: None, queue: Vec::new(), layout: Timer::default() }));
 }
 
 fn connect(window: &ViewerWindow, id: &str, ip: IpAddr) -> client::Link {
@@ -262,6 +264,7 @@ fn on_client(window: &ViewerWindow, id: &str, event: client::Event) {
                 {
                     v.handle = h;
                     sys::keys::attach(h, v.link.events.clone());
+                    follow_layout(&v.layout, v.link.events.clone());
                 }
             });
         }
@@ -301,6 +304,22 @@ fn on_client(window: &ViewerWindow, id: &str, event: client::Event) {
             window.set_end(end as i32);
         }
     }
+}
+
+/// L'altro PC deve leggere i tasti con la stessa disposizione di questo.
+fn follow_layout(timer: &Timer, to: std::sync::mpsc::Sender<Up>) {
+    let mut sent = None;
+    let mut check = move || {
+        let now = sys::keys::layout();
+        if now != sent
+            && let Some(id) = now
+        {
+            sent = now;
+            let _ = to.send(Up::Layout(id));
+        }
+    };
+    check();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), check);
 }
 
 /// File trascinati nella finestra. Windows li annuncia uno per volta: si aspetta che ci siano tutti.

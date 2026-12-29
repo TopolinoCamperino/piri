@@ -81,6 +81,9 @@ pub mod keys {
     use super::*;
     pub fn attach(_: isize, _: Sender<Up>) {}
     pub fn detach(_: isize) {}
+    pub fn layout() -> Option<u32> {
+        None
+    }
 }
 
 pub mod clipboard {

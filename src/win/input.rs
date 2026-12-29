@@ -6,12 +6,12 @@ use std::{
     collections::HashSet,
     time::{Duration, Instant},
 };
-use windows::Win32::UI::{
-    Input::KeyboardAndMouse::*,
-    WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
+    core::PCWSTR,
 };
 
 /// Marca gli eventi generati da PIRI, per non rispedirli indietro all'infinito
@@ -23,6 +23,10 @@ pub struct Injector {
     keys: HashSet<(u16, bool)>,
     buttons: HashSet<u8>,
     checked: Option<Instant>,
+    /// La disposizione di tastiera di chi controlla.
+    layout: Option<HKL>,
+    /// Quella che c'era qui prima, da rimettere alla fine.
+    previous: Option<HKL>,
 }
 
 impl Injector {
@@ -50,11 +54,30 @@ impl Injector {
                 }
             }
             Up::Key { scan, ext, down } => {
+                // La finestra in primo piano può essere cambiata dall'ultima volta.
+                if down && let Some(wanted) = self.layout {
+                    switch_layout(wanted);
+                }
                 if down { self.keys.insert((scan, ext)) } else { self.keys.remove(&(scan, ext)) };
                 key(scan, ext, down);
             }
             Up::ReleaseAll => self.release(),
+            Up::Layout(id) => self.impose(id),
             Up::Ack { .. } | Up::Screen { .. } | Up::Ping | Up::Clipboard(_) => {}
+        }
+    }
+
+    fn impose(&mut self, id: u32) {
+        let name: Vec<u16> = format!("{id:08x}").encode_utf16().chain([0]).collect();
+        // SAFETY: stringa terminata da zero, viva per tutta la chiamata.
+        match unsafe { LoadKeyboardLayoutW(PCWSTR(name.as_ptr()), KLF_ACTIVATE) } {
+            Ok(wanted) => {
+                self.layout = Some(wanted);
+                if let Some(before) = switch_layout(wanted) {
+                    self.previous.get_or_insert(before);
+                }
+            }
+            Err(e) => crate::journal::log(&format!("disposizione tastiera {id:08x} non disponibile: {e}")),
         }
     }
 
@@ -68,6 +91,28 @@ impl Injector {
 impl Drop for Injector {
     fn drop(&mut self) {
         self.release();
+        if let Some(before) = self.previous {
+            switch_layout(before);
+        }
+    }
+}
+
+/// Chiede alla finestra che riceve i tasti di usare la disposizione voluta.
+/// Restituisce quella che aveva, se era diversa.
+fn switch_layout(wanted: HKL) -> Option<HKL> {
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: struttura inizializzata con la propria dimensione; le finestre possono sparire
+    // nel frattempo, e allora le chiamate falliscono senza conseguenze.
+    unsafe {
+        let focused = GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.is_invalid();
+        let window = if focused { info.hwndFocus } else { GetForegroundWindow() };
+        let now = GetKeyboardLayout(GetWindowThreadProcessId(window, None));
+        if now == wanted {
+            return None;
+        }
+        // Messaggio "posted": viene letto prima dei tasti che seguono.
+        let _ = PostMessageW(Some(window), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(wanted.0 as isize));
+        (!now.is_invalid()).then_some(now)
     }
 }
 
