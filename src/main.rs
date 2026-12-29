@@ -277,6 +277,23 @@ fn on_client(window: &ViewerWindow, id: &str, event: client::Event) {
         }
         Cursor(c) => window.set_pointer(c.into()),
         Latency(ms) => window.set_latency(ms.into()),
+        Clipboard(state) => {
+            // I trasferimenti avviati a mano hanno la precedenza nel riquadro.
+            let busy = APP.with_borrow(|a| a.viewers.get(id).is_some_and(|v| v.transfer.is_some()));
+            if !busy {
+                use client::Clip;
+                window.set_transfer(match state {
+                    Clip::Copying(part) => {
+                        window.set_progress(part);
+                        8
+                    }
+                    Clip::Ready => 9,
+                    Clip::TooBig => 10,
+                    Clip::Failed => Outcome::Failed as i32,
+                    Clip::Dropped => 0,
+                });
+            }
+        }
         Ended(end) => {
             // La tastiera torna subito a questo PC.
             APP.with_borrow(|a| a.viewers.get(id).map(|v| sys::keys::detach(v.handle)));

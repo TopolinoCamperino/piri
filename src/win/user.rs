@@ -7,8 +7,9 @@ use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     Security::{ImpersonateLoggedOnUser, RevertToSelf},
     System::Com::CoTaskMemFree,
-    UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    UI::Shell::{FOLDERID_Downloads, FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
 };
+use windows::core::GUID;
 
 mod sys {
     use windows::{Win32::Foundation::HANDLE, core::BOOL};
@@ -38,9 +39,18 @@ pub fn enter() -> io::Result<AsUser> {
 
 impl AsUser {
     pub fn downloads(&self) -> io::Result<PathBuf> {
+        self.folder(&FOLDERID_Downloads)
+    }
+
+    /// Dove arrivano i file incollati da un altro PC: temporanei.
+    pub fn clipboard_folder(&self) -> io::Result<PathBuf> {
+        Ok(self.folder(&FOLDERID_LocalAppData)?.join("Temp").join("PIRI"))
+    }
+
+    fn folder(&self, id: &GUID) -> io::Result<PathBuf> {
         // SAFETY: la stringa restituita va liberata con CoTaskMemFree.
         unsafe {
-            let p = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, self.0)?;
+            let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, self.0)?;
             let path = p.to_string();
             CoTaskMemFree(Some(p.0 as _));
             path.map(PathBuf::from).map_err(io::Error::other)

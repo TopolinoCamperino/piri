@@ -16,6 +16,7 @@ export component ViewerWindow inherits Window {
     callback wheel(float, float);
     callback pick-screen(int);
     // 0 niente, 1 invio, 2 ricezione, 3 inviati, 4 salvati, 5 non riuscito, 6 niente di copiato, 7 nessun utente
+    // Appunti: 8 in copia, 9 pronti da incollare, 10 file troppo grandi
     in-out property <int> transfer;
     in property <float> progress;
     in property <bool> dropping;
@@ -159,7 +160,7 @@ export component ViewerWindow inherits Window {
         TouchArea { }
         Timer {
             interval: 5s;
-            running: root.transfer >= 3;
+            running: root.transfer >= 3 && root.transfer != 8;
             triggered => { root.transfer = 0; }
         }
         HorizontalLayout {
@@ -179,9 +180,12 @@ export component ViewerWindow inherits Window {
                         : root.transfer == 4 ? (Lang.en ? "Saved in Downloads" : "Salvati in Download")
                         : root.transfer == 6 ? (Lang.en ? "Copy the files there first (Ctrl+C)" : "Prima copia i file sull'altro PC (Ctrl+C)")
                         : root.transfer == 7 ? (Lang.en ? "Nobody is signed in there" : "Sull'altro PC nessuno ha fatto l'accesso")
+                        : root.transfer == 8 ? (Lang.en ? "Copying clipboard… " : "Copia degli appunti… ") + round(root.progress * 100) + "%"
+                        : root.transfer == 9 ? (Lang.en ? "Clipboard ready: press Ctrl+V" : "Appunti pronti: premi Ctrl+V")
+                        : root.transfer == 10 ? (Lang.en ? "Over 500 MB: use Send files" : "Oltre 500 MB: usa Invia file")
                         : (Lang.en ? "Transfer failed" : "Trasferimento non riuscito");
                 }
-                if root.transfer <= 2: Rectangle {
+                if root.transfer <= 2 || root.transfer == 8: Rectangle {
                     height: 4px;
                     border-radius: 2px;
                     background: #ffffff20;

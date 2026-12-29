@@ -54,6 +54,15 @@ fn collect(path: &Path, name: String, out: &mut Vec<Entry>) -> io::Result<()> {
     Ok(())
 }
 
+/// Byte totali di file e cartelle.
+pub fn size(paths: &[PathBuf]) -> io::Result<u64> {
+    let mut entries = Vec::new();
+    for p in paths {
+        collect(p, String::new(), &mut entries)?;
+    }
+    Ok(entries.iter().filter_map(|e| e.size).sum())
+}
+
 /// Restituisce il numero di file inviati.
 pub fn send(stream: &mut (impl Read + Write), paths: &[PathBuf], watch: Watch) -> io::Result<usize> {
     let mut entries = Vec::new();

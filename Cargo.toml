@@ -12,6 +12,7 @@ dev = []
 
 [dependencies]
 ed25519-dalek = "3"
+flate2 = "1"
 openh264 = "0.9.10"
 openh264-sys2 = "0.9.10"
 serde = { version = "1", features = ["derive"] }
@@ -43,6 +44,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

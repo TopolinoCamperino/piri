@@ -88,10 +88,12 @@ pub mod clipboard {
     pub fn sequence() -> u32 {
         0
     }
-    pub fn text() -> Option<String> {
+    pub fn content() -> Option<crate::clip::Content> {
         None
     }
-    pub fn set_text(_: &str) {}
+    pub fn set(_: &crate::clip::Content) -> bool {
+        false
+    }
     pub fn files() -> Vec<PathBuf> {
         Vec::new()
     }
@@ -115,6 +117,9 @@ pub mod user {
     impl AsUser {
         pub fn downloads(&self) -> io::Result<PathBuf> {
             std::env::home_dir().ok_or(io::ErrorKind::NotFound.into())
+        }
+        pub fn clipboard_folder(&self) -> io::Result<PathBuf> {
+            Ok(std::env::temp_dir().join("piri-clipboard"))
         }
     }
 }

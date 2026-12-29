@@ -3,12 +3,15 @@
 use std::io::{self, Read, Write};
 
 pub const PORT: u16 = 47110;
-pub const HELLO: [u8; 5] = *b"PIRI\x02";
+pub const HELLO: [u8; 5] = *b"PIRI\x03";
 
 /// Che cosa vuole chi si collega: un byte dopo HELLO.
 pub const SESSION: u8 = 0;
 pub const PUSH: u8 = 1;
 pub const PULL: u8 = 2;
+/// Immagini e file degli appunti, verso chi è controllato e da chi è controllato.
+pub const CLIP_PUSH: u8 = 3;
+pub const CLIP_PULL: u8 = 4;
 
 /// Il più grande messaggio accettato da chi guarda (un fotogramma).
 pub const MAX_DOWN: usize = 32 << 20;
@@ -28,12 +31,14 @@ pub enum Answer {
     Nothing = 4,
     /// Nessuno ha fatto l'accesso a Windows: non c'è una cartella in cui salvare.
     NoUser = 5,
+    /// I file copiati superano il limite per gli appunti.
+    TooBig = 6,
 }
 
 impl Answer {
     fn from_byte(b: u8) -> Option<Self> {
         use Answer::*;
-        [Accepted, Refused, Busy, Version, Nothing, NoUser].into_iter().find(|a| *a as u8 == b)
+        [Accepted, Refused, Busy, Version, Nothing, NoUser, TooBig].into_iter().find(|a| *a as u8 == b)
     }
 }
 
@@ -63,9 +68,11 @@ pub enum Down {
     Latency(u16),
     Ping,
     Clipboard(String),
+    /// Sono stati copiati un'immagine o dei file: si prendono con `CLIP_PULL`.
+    ClipboardOffer,
 }
 
-fn bad(what: &str) -> io::Error {
+pub fn bad(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
@@ -147,6 +154,7 @@ impl Down {
             Down::Latency(ms) => write_frame(w, 5, &[&ms.to_le_bytes()]),
             Down::Ping => write_frame(w, 6, &[]),
             Down::Clipboard(text) => write_frame(w, 7, &[text.as_bytes()]),
+            Down::ClipboardOffer => write_frame(w, 8, &[]),
         }
     }
 
@@ -163,6 +171,7 @@ impl Down {
             (5, &[a, b]) => Down::Latency(u16::from_le_bytes([a, b])),
             (6, []) => Down::Ping,
             (7, _) => Down::Clipboard(text(b)?),
+            (8, []) => Down::ClipboardOffer,
             _ => return Err(bad("messaggio sconosciuto")),
         })
     }
@@ -204,6 +213,7 @@ mod tests {
             Down::Latency(321),
             Down::Ping,
             Down::Clipboard("così\r\n".into()),
+            Down::ClipboardOffer,
         ];
         let mut buf = Vec::new();
         all.iter().for_each(|m| m.write(&mut buf).unwrap());

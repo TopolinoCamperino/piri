@@ -4,8 +4,8 @@ use crate::{
     codec::{Picture, VideoEncoder},
     journal::log,
     pace::{Pace, START_BPS},
-    clip,
-    protocol::{Answer, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
+    clip::{self, Content},
+    protocol::{Answer, CLIP_PULL, CLIP_PUSH, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
     sys::{Cursors, Rect, capture::Screen, clipboard, desktop, input::Injector, notice, screens, service, user},
     tailnet::{self, Network, Problem},
     transfer,
@@ -15,7 +15,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -34,7 +34,7 @@ pub enum Event {
 
 /// La sessione in corso, che chi è davanti al PC può interrompere.
 #[derive(Clone, Default)]
-pub struct Current(Arc<Mutex<Option<Active>>>);
+pub struct Current(Arc<Mutex<Option<Active>>>, Arc<AtomicU64>);
 
 struct Active {
     stream: Option<TcpStream>,
@@ -155,8 +155,12 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
             let _ = Down::Answer(Answer::Refused).write(&mut stream);
             return;
         };
-        let what = if purpose[0] == PUSH { "ricezione" } else { "invio" };
-        match exchange(&mut stream, purpose[0], &stop) {
+        let what = if matches!(purpose[0], PUSH | CLIP_PUSH) { "ricezione" } else { "invio" };
+        let done = match purpose[0] {
+            CLIP_PUSH | CLIP_PULL => exchange_clipboard(&mut stream, purpose[0], &stop, &current.1).map(|_| 1),
+            _ => exchange(&mut stream, purpose[0], &stop),
+        };
+        match done {
             Ok(n) => log(&format!("{what} file con {}: {n}", caller.name)),
             Err(e) => log(&format!("{what} file con {} non riuscito: {e}", caller.name)),
         }
@@ -172,7 +176,7 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
     // Senza avviso a schermo la sessione non comincia nemmeno.
     let end = notice::show(&name, move || button.interrupt())
         .map_err(|e| format!("avviso non mostrabile: {e}"))
-        .and_then(|_visible| serve(stream, stop.clone()));
+        .and_then(|_visible| serve(stream, stop.clone(), &current.1));
     current.0.lock().unwrap().take();
     let interrupted = stop.swap(true, SeqCst); // ferma anche i file in viaggio
     let why = if interrupted { "interrotta da questo PC".into() } else { end.err().unwrap_or("chiusa".into()) };
@@ -208,11 +212,41 @@ fn exchange(stream: &mut TcpStream, purpose: u8, stop: &AtomicBool) -> io::Resul
 
 enum Inner {
     Clipboard(String),
+    ClipboardOffer,
     Ack(u32, Instant),
     Screen(u8),
 }
 
-fn serve(mut stream: TcpStream, interrupted: Stop) -> Result<(), String> {
+/// Immagini e file degli appunti della sessione in corso, il cui collegamento è `link`.
+fn exchange_clipboard(stream: &mut TcpStream, purpose: u8, stop: &AtomicBool, link: &AtomicU64) -> io::Result<()> {
+    transfer::prepare(stream)?;
+    let seen = clipboard::sequence();
+    let content = if purpose == CLIP_PULL { clipboard::content() } else { None };
+    // Come per i file inviati a mano: si agisce con i permessi di chi usa il PC.
+    let Ok(user) = user::enter() else {
+        Down::Answer(Answer::NoUser).write(stream)?;
+        return Err(io::Error::other("nessun utente collegato a Windows"));
+    };
+    if purpose == CLIP_PULL {
+        if let Some(Content::Files(files)) = &content
+            && transfer::size(files)? > clip::MAX_FILES
+        {
+            return Down::Answer(Answer::TooBig).write(stream);
+        }
+        Down::Answer(Answer::Accepted).write(stream)?;
+        return clip::send(stream, content.as_ref(), &mut |_, _| !stop.load(SeqCst));
+    }
+    let base = user.clipboard_folder()?;
+    Down::Answer(Answer::Accepted).write(stream)?;
+    let got = clip::receive(stream, &base, &mut |_, _| !stop.load(SeqCst))?;
+    drop(user);
+    if let Some(content) = got {
+        clip::arrived(link.load(SeqCst), content, seen);
+    }
+    Ok(())
+}
+
+fn serve(mut stream: TcpStream, interrupted: Stop, linked: &AtomicU64) -> Result<(), String> {
     let text = |e: io::Error| e.to_string();
     Down::Answer(Answer::Accepted).write(&mut stream).map_err(text)?;
     let (mut screen, index) = Screen::open(0)?;
@@ -221,9 +255,13 @@ fn serve(mut stream: TcpStream, interrupted: Stop) -> Result<(), String> {
     let input = stream.try_clone().map_err(text)?;
     let over = Stop::default();
     let text_tx = tx.clone();
-    let shared_text = clip::attach(false, move |text| {
-        let _ = text_tx.send(Inner::Clipboard(text));
+    let shared_text = clip::attach(false, move |content, _| {
+        let _ = text_tx.send(match content {
+            Content::Text(text) => Inner::Clipboard(text.clone()),
+            _ => Inner::ClipboardOffer,
+        });
     });
+    linked.store(shared_text.id(), SeqCst);
     let reader = {
         let (area, over, interrupted) = (area.clone(), over.clone(), interrupted.clone());
         thread::spawn(move || {
@@ -330,6 +368,7 @@ fn stream_video(
             match m {
                 Inner::Ack(seq, at) => pace.acked(seq, at),
                 Inner::Clipboard(text) => send(stream, Down::Clipboard(text))?,
+                Inner::ClipboardOffer => send(stream, Down::ClipboardOffer)?,
                 Inner::Screen(wanted) => {
                     (*screen, index) = Screen::open(wanted)?;
                     *area.lock().unwrap() = screen.rect();
@@ -405,7 +444,7 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let (s, _) = listener.accept().unwrap();
         s.set_nodelay(true).unwrap();
-        let server = thread::spawn(move || serve(s, Stop::default()));
+        let server = thread::spawn(move || serve(s, Stop::default(), &AtomicU64::new(0)));
         assert_eq!(Down::read(&mut c).unwrap(), Down::Answer(Answer::Accepted));
         let mut dec = VideoDecoder::new().unwrap();
         let (mut sizes, mut frames, mut latency) = (Vec::new(), 0, None);
@@ -446,7 +485,7 @@ mod tests {
         let stop = current.take_place(&s, "a").unwrap();
         assert!(current.take_place(&s, "b").is_none(), "una sessione alla volta");
         assert!(current.session_of("a").is_some() && current.session_of("b").is_none());
-        let server = thread::spawn(move || serve(s, stop));
+        let server = thread::spawn(move || serve(s, stop, &AtomicU64::new(0)));
         for _ in 0..5 {
             Down::read(&mut c).unwrap();
         }
@@ -463,7 +502,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (s, _) = listener.accept().unwrap();
-        thread::spawn(move || serve(s, Stop::default()));
+        thread::spawn(move || serve(s, Stop::default(), &AtomicU64::new(0)));
         let until = Instant::now() + Duration::from_secs(2);
         c.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut frames = 0;

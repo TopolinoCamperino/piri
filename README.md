@@ -14,8 +14,10 @@ La barra in alto nella finestra (passa il mouse sulla lineetta) mostra il ritard
 ritorno, gli altri schermi, lo schermo intero e la disconnessione. Finché la finestra è attiva la
 tastiera va all'altro PC, compresi Win e Alt+Tab; per uscire usa il mouse.
 
-**Appunti.** Il testo copiato su un PC si incolla sull'altro. Restano fuori i testi oltre 1 MB e
-quelli che i gestori di password marcano come riservati.
+**Appunti.** Testo, immagini e file copiati su un PC (Ctrl+C) si incollano sull'altro (Ctrl+V).
+Per immagini e file aspetta l'avviso *Appunti pronti*. I file incollati passano da una cartella
+temporanea, svuotata dopo un giorno. Restano fuori i testi oltre 1 MB, i file oltre 500 MB in
+tutto e ciò che i gestori di password marcano come riservato. Taglia (Ctrl+X) copia soltanto.
 
 **File.** Trascina file o cartelle nella finestra, oppure usa *Invia file*: arrivano in Download.
 Per il verso opposto copiali sull'altro PC (Ctrl+C) e premi *Prendi file copiati*. Un file con

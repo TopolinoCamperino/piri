@@ -3221,6 +3221,7 @@ name = "piri"
 version = "0.3.0"
 dependencies = [
  "ed25519-dalek",
+ "flate2",
  "openh264",
  "openh264-sys2",
  "raw-window-handle",

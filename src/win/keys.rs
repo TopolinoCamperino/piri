@@ -8,9 +8,12 @@ use std::{
     sync::{LazyLock, Mutex, Once, mpsc::Sender},
 };
 use windows::Win32::{
-    Foundation::{LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
-        Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_PACKET},
+        Input::{
+            KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_PACKET},
+            RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices,
+        },
         WindowsAndMessaging::*,
     },
 };
@@ -25,8 +28,26 @@ struct State {
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 
+/// La libreria delle finestre si iscrive al "raw input" della tastiera, e finché lo è
+/// Windows non chiama il nostro gancio quando in primo piano c'è una finestra di PIRI.
+/// I tasti li prendiamo dal gancio: l'iscrizione non serve.
+fn drop_raw_keyboard() {
+    // Tastiera: pagina HID 1, uso 6. Per rimuoverla la finestra deve essere nulla.
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    };
+    // SAFETY: una sola struttura, con la dimensione corretta.
+    if unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }.is_err() {
+        crate::journal::log("tastiera: raw input non rimosso");
+    }
+}
+
 pub fn attach(window: isize, to: Sender<Up>) {
     static START: Once = Once::new();
+    drop_raw_keyboard();
     STATE.lock().unwrap().windows.insert(window, to);
     START.call_once(|| {
         std::thread::spawn(|| {
