@@ -7,6 +7,7 @@ mod host;
 mod journal;
 mod pace;
 mod protocol;
+mod tail;
 mod tailnet;
 mod transfer;
 mod update;

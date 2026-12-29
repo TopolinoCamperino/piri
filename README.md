@@ -37,17 +37,18 @@ PIRI cerca una nuova release in questo repository all'avvio e poi ogni giorno. D
 *Sempre raggiungibile* si aggiorna da solo quando nessuno sta controllando il PC, e se la nuova
 versione non parte rimette la precedente. La versione portatile mostra il pulsante *Aggiorna*.
 
-Pubblicare una versione: aumenta `version` in `Cargo.toml`, poi Actions > Pubblica > Run workflow.
-Servono due segreti in Settings > Secrets and variables > Actions:
+Le versioni compilate si trovano nel ramo `pronto`. Per pubblicarne una apri `Pubblica.exe` e
+conferma: aggiunge la chiave di lettura, firma il programma e crea la release. La prima volta chiede:
 
-- `PIRI_UPDATE_TOKEN`: token GitHub *fine-grained*, solo su questo repository, con il solo permesso
-  *Contents: Read-only*. Finisce dentro il programma: chi ha il file può estrarlo e leggere il codice,
-  ma non modificarlo. Prima della scadenza sostituiscilo e pubblica una nuova versione, altrimenti
-  i PC non ricevono più aggiornamenti e vanno aggiornati a mano.
-- `PIRI_SIGNING_KEY`: chiave privata Ed25519 che corrisponde a `src/firma.pub`. PIRI installa solo
-  ciò che è firmato con questa chiave. Se si perde, serve una nuova chiave e un'installazione a mano.
+- **token di sola lettura** (*fine-grained*, solo questo repository, *Contents: Read-only*): finisce
+  dentro PIRI. Chi ha il file può estrarlo e leggere il codice, ma non modificarlo. Prima della
+  scadenza va sostituito e va pubblicata una nuova versione, altrimenti i PC vanno aggiornati a mano;
+- **token di pubblicazione** (come sopra, ma *Contents: Read and write*): non lascia quel PC;
+- **file della firma**, la chiave privata Ed25519 che corrisponde a `src/firma.pub`. PIRI installa solo
+  ciò che è firmato con questa chiave. Se si perde serve una nuova chiave e un'installazione a mano.
 
-Il programma compilato in locale, senza token, non cerca aggiornamenti.
+Tutto è cifrato per l'utente Windows in `%APPDATA%\PIRI\pubblica.dat`; per cambiare le chiavi basta
+eliminare quel file. Un programma senza chiave di lettura non cerca aggiornamenti.
 
 ## Chi può collegarsi
 

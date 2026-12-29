@@ -3,9 +3,14 @@
 //! La chiave di accesso (sola lettura) serve a scaricare, non a fidarsi: si installa soltanto
 //! un programma firmato con la chiave di PIRI, e la firma comprende il numero di versione.
 
-use crate::sys::http;
+use crate::{sys::http, tail};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    sync::OnceLock,
+};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://api.github.com/repos/TopolinoCamperino/piri/releases/latest";
@@ -33,9 +38,20 @@ struct Asset {
     url: String,
 }
 
-/// Presente solo nei programmi compilati da GitHub Actions.
+/// Presente solo nei programmi passati da `pubblica`, che la aggiunge in coda al file.
 fn token() -> Option<&'static str> {
-    option_env!("PIRI_UPDATE_TOKEN").filter(|t| !t.is_empty()).or(cfg!(feature = "dev").then_some("prova"))
+    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            let mut file = File::open(std::env::current_exe().ok()?).ok()?;
+            let from = file.metadata().ok()?.len().saturating_sub(1024);
+            file.seek(SeekFrom::Start(from)).ok()?;
+            let mut end = Vec::new();
+            file.read_to_end(&mut end).ok()?;
+            tail::read(&end).map(str::to_owned)
+        })
+        .as_deref()
+        .or(cfg!(feature = "dev").then_some("prova"))
 }
 
 pub fn enabled() -> bool {
@@ -95,15 +111,9 @@ fn key() -> [u8; 32] {
     *include_bytes!("firma.pub")
 }
 
-/// Il testo firmato è "PIRI-update", la versione e il programma, separati da uno zero:
-/// una vecchia versione non può essere ripresentata con un numero nuovo.
 fn verify(key: &[u8; 32], version: &str, program: &[u8], signature: &[u8]) -> Result<(), String> {
     let bad = |_| "firma dell'aggiornamento non valida".to_owned();
-    let mut message = Vec::with_capacity(program.len() + 32);
-    message.extend_from_slice(b"PIRI-update\0");
-    message.extend_from_slice(version.as_bytes());
-    message.push(0);
-    message.extend_from_slice(program);
+    let message = tail::message(version, program);
     VerifyingKey::from_bytes(key)
         .map_err(bad)?
         .verify_strict(&message, &Signature::from_slice(signature).map_err(bad)?)

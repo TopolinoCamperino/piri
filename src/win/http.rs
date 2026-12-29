@@ -42,12 +42,29 @@ fn split(url: &str) -> Result<(bool, &str, u16, &str), String> {
     Ok((secure, host, port, if path.is_empty() { "/" } else { path }))
 }
 
+/// Ciò che si invia insieme alla richiesta.
+pub struct Body<'a> {
+    pub method: PCWSTR,
+    pub kind: &'a str,
+    pub data: &'a [u8],
+}
+
+/// Invia dati senza seguire rinvii. In caso di rifiuto restituisce la spiegazione del server.
+#[allow(dead_code)] // usata da `pubblica`
+pub fn send(url: &str, token: &str, body: Body) -> Result<Vec<u8>, String> {
+    let headers = format!(
+        "Accept: application/vnd.github+json\r\nAuthorization: Bearer {token}\r\nContent-Type: {}\r\n",
+        body.kind
+    );
+    fetch(url, &headers, Some(body), 4 << 20, &|_| {})?.map_err(|_| "rinvio inatteso".into())
+}
+
 pub fn get(url: &str, token: &str, accept: &str, max: usize, progress: impl Fn(f32)) -> Result<Vec<u8>, String> {
     let mut url = url.to_owned();
     // La chiave va solo al primo indirizzo: GitHub poi rimanda a un archivio esterno.
     let mut headers = format!("Accept: {accept}\r\nAuthorization: Bearer {token}\r\n");
     for _ in 0..4 {
-        match fetch(&url, &headers, max, &progress)? {
+        match fetch(&url, &headers, None, max, &progress)? {
             Ok(body) => return Ok(body),
             Err(next) => url = next,
         }
@@ -57,19 +74,27 @@ pub fn get(url: &str, token: &str, accept: &str, max: usize, progress: impl Fn(f
 }
 
 /// Il contenuto, oppure l'indirizzo a cui si viene rimandati.
-fn fetch(url: &str, headers: &str, max: usize, progress: &impl Fn(f32)) -> Result<Result<Vec<u8>, String>, String> {
+fn fetch(
+    url: &str,
+    headers: &str,
+    body: Option<Body>,
+    max: usize,
+    progress: &impl Fn(f32),
+) -> Result<Result<Vec<u8>, String>, String> {
     let (secure, host, port, path) = split(url)?;
     let text = |e: windows::core::Error| e.to_string();
     // SAFETY: riferimenti chiusi da Drop in ordine inverso; ogni buffer ha la dimensione dichiarata.
     unsafe {
         let session =
             Handle::new(WinHttpOpen(w!("PIRI"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000).map_err(text)?;
+        // L'invio di un programma su una linea lenta può richiedere minuti.
+        let send = if body.is_some() { 900_000 } else { 30_000 };
+        WinHttpSetTimeouts(session.0, 15_000, 15_000, send, send.min(120_000)).map_err(text)?;
         let connection = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
-            w!("GET"),
+            body.as_ref().map_or(w!("GET"), |b| b.method),
             &HSTRING::from(path),
             None,
             None,
@@ -79,7 +104,9 @@ fn fetch(url: &str, headers: &str, max: usize, progress: &impl Fn(f32)) -> Resul
         let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&never)).map_err(text)?;
         let headers: Vec<u16> = headers.encode_utf16().collect();
-        WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0).map_err(text)?;
+        let data = body.as_ref().map_or(&[][..], |b| b.data);
+        let (start, size) = ((!data.is_empty()).then_some(data.as_ptr().cast()), data.len() as u32);
+        WinHttpSendRequest(request.0, Some(&headers), start, size, size, 0).map_err(text)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(text)?;
 
         let number = |what: u32| {
@@ -110,10 +137,16 @@ fn fetch(url: &str, headers: &str, max: usize, progress: &impl Fn(f32)) -> Resul
             return Ok(Err(String::from_utf16_lossy(&place[..size as usize / 2])));
         }
         match status {
-            200 => {}
+            200 | 201 => {}
+            204 => return Ok(Ok(Vec::new())),
             401 => return Err("la chiave di accesso a GitHub è scaduta o revocata".into()),
             404 => return Err("nessuna release, o chiave senza accesso al repository".into()),
-            other => return Err(format!("risposta {other}")),
+            other => {
+                let mut why = vec![0u8; 600];
+                let mut got = 0;
+                let _ = WinHttpReadData(request.0, why.as_mut_ptr().cast(), why.len() as u32, &mut got);
+                return Err(format!("risposta {other} {}", String::from_utf8_lossy(&why[..got as usize])));
+            }
         }
         let total = number(WINHTTP_QUERY_CONTENT_LENGTH).unwrap_or(0) as usize;
         let mut body = Vec::with_capacity(total.min(max));
