@@ -1,6 +1,6 @@
 [package]
 name = "piri"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "PIRI: schermo, mouse e tastiera dei propri PC Windows, attraverso Tailscale"
 publish = false
@@ -15,7 +15,7 @@ openh264 = "0.9.10"
 openh264-sys2 = "0.9.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "raw-window-handle-06"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "raw-window-handle-06", "unstable-winit-030"] }
 yuv = "0.8.23"
 
 [target.'cfg(windows)'.dependencies]
@@ -28,11 +28,22 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
-    "Win32_Media",
-    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

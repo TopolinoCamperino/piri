@@ -3,11 +3,19 @@
 use std::io::{self, Read, Write};
 
 pub const PORT: u16 = 47110;
-pub const HELLO: [u8; 5] = *b"PIRI\x01";
+pub const HELLO: [u8; 5] = *b"PIRI\x02";
+
+/// Che cosa vuole chi si collega: un byte dopo HELLO.
+pub const SESSION: u8 = 0;
+pub const PUSH: u8 = 1;
+pub const PULL: u8 = 2;
+
 /// Il più grande messaggio accettato da chi guarda (un fotogramma).
 pub const MAX_DOWN: usize = 32 << 20;
-/// Il più grande messaggio accettato da chi viene controllato (un evento).
+/// Il più grande evento accettato da chi viene controllato, appunti esclusi.
 pub const MAX_UP: usize = 16;
+/// Il testo più lungo che gli appunti condividono.
+pub const MAX_TEXT: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -16,17 +24,21 @@ pub enum Answer {
     Refused = 1,
     Busy = 2,
     Version = 3,
+    /// Non ci sono file copiati da prendere.
+    Nothing = 4,
+    /// Nessuno ha fatto l'accesso a Windows: non c'è una cartella in cui salvare.
+    NoUser = 5,
 }
 
 impl Answer {
     fn from_byte(b: u8) -> Option<Self> {
         use Answer::*;
-        [Accepted, Refused, Busy, Version].into_iter().find(|a| *a as u8 == b)
+        [Accepted, Refused, Busy, Version, Nothing, NoUser].into_iter().find(|a| *a as u8 == b)
     }
 }
 
 /// Da chi controlla a chi viene controllato.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Up {
     /// Posizione nello schermo mostrato, da 0 a 65535 su ogni asse.
     Move { x: u16, y: u16 },
@@ -38,6 +50,7 @@ pub enum Up {
     Ack { seq: u32 },
     Screen { index: u8 },
     Ping,
+    Clipboard(String),
 }
 
 /// Da chi viene controllato a chi controlla.
@@ -49,10 +62,15 @@ pub enum Down {
     Cursor(u8),
     Latency(u16),
     Ping,
+    Clipboard(String),
 }
 
 fn bad(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn text(b: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(b).map_err(|_| bad("testo non valido"))
 }
 
 fn write_frame(w: &mut impl Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
@@ -66,11 +84,11 @@ fn write_frame(w: &mut impl Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> 
     w.write_all(&out)
 }
 
-fn read_frame(r: &mut impl Read, max: usize) -> io::Result<(u8, Vec<u8>)> {
+fn read_frame(r: &mut impl Read, max: impl Fn(u8) -> usize) -> io::Result<(u8, Vec<u8>)> {
     let mut head = [0; 5];
     r.read_exact(&mut head)?;
     let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
-    if len > max {
+    if len > max(head[0]) {
         return Err(bad("messaggio troppo grande"));
     }
     let mut body = vec![0; len];
@@ -79,9 +97,9 @@ fn read_frame(r: &mut impl Read, max: usize) -> io::Result<(u8, Vec<u8>)> {
 }
 
 impl Up {
-    pub fn write(self, w: &mut impl Write) -> io::Result<()> {
+    pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         let pair = |a: [u8; 2], b: [u8; 2]| [a[0], a[1], b[0], b[1]];
-        match self {
+        match *self {
             Up::Move { x, y } => write_frame(w, 1, &[&pair(x.to_le_bytes(), y.to_le_bytes())]),
             Up::Button { id, down } => write_frame(w, 2, &[&[id, down as u8]]),
             Up::Wheel { x, y } => write_frame(w, 3, &[&pair(x.to_le_bytes(), y.to_le_bytes())]),
@@ -92,11 +110,12 @@ impl Up {
             Up::Ack { seq } => write_frame(w, 6, &[&seq.to_le_bytes()]),
             Up::Screen { index } => write_frame(w, 7, &[&[index]]),
             Up::Ping => write_frame(w, 8, &[]),
+            Up::Clipboard(ref text) => write_frame(w, 9, &[text.as_bytes()]),
         }
     }
 
     pub fn read(r: &mut impl Read) -> io::Result<Self> {
-        let (kind, b) = read_frame(r, MAX_UP)?;
+        let (kind, b) = read_frame(r, |kind| if kind == 9 { MAX_TEXT } else { MAX_UP })?;
         Ok(match (kind, b.as_slice()) {
             (1, &[a, b, c, d]) => {
                 Up::Move { x: u16::from_le_bytes([a, b]), y: u16::from_le_bytes([c, d]) }
@@ -112,6 +131,7 @@ impl Up {
             (6, &[a, b, c, d]) => Up::Ack { seq: u32::from_le_bytes([a, b, c, d]) },
             (7, &[index]) => Up::Screen { index },
             (8, []) => Up::Ping,
+            (9, _) => Up::Clipboard(text(b)?),
             _ => return Err(bad("evento sconosciuto")),
         })
     }
@@ -126,11 +146,12 @@ impl Down {
             Down::Cursor(c) => write_frame(w, 4, &[&[*c]]),
             Down::Latency(ms) => write_frame(w, 5, &[&ms.to_le_bytes()]),
             Down::Ping => write_frame(w, 6, &[]),
+            Down::Clipboard(text) => write_frame(w, 7, &[text.as_bytes()]),
         }
     }
 
     pub fn read(r: &mut impl Read) -> io::Result<Self> {
-        let (kind, mut b) = read_frame(r, MAX_DOWN)?;
+        let (kind, mut b) = read_frame(r, |kind| if kind == 7 { MAX_TEXT } else { MAX_DOWN })?;
         Ok(match (kind, b.as_slice()) {
             (1, &[a]) => Down::Answer(Answer::from_byte(a).ok_or_else(|| bad("risposta sconosciuta"))?),
             (2, &[count, current]) => Down::Screens { count, current },
@@ -141,6 +162,7 @@ impl Down {
             (4, &[c]) => Down::Cursor(c),
             (5, &[a, b]) => Down::Latency(u16::from_le_bytes([a, b])),
             (6, []) => Down::Ping,
+            (7, _) => Down::Clipboard(text(b)?),
             _ => return Err(bad("messaggio sconosciuto")),
         })
     }
@@ -161,6 +183,7 @@ mod tests {
             Up::Ack { seq: u32::MAX },
             Up::Screen { index: 2 },
             Up::Ping,
+            Up::Clipboard("perché 🙂".into()),
         ];
         let mut buf = Vec::new();
         all.iter().for_each(|m| m.write(&mut buf).unwrap());
@@ -180,6 +203,7 @@ mod tests {
             Down::Cursor(5),
             Down::Latency(321),
             Down::Ping,
+            Down::Clipboard("così\r\n".into()),
         ];
         let mut buf = Vec::new();
         all.iter().for_each(|m| m.write(&mut buf).unwrap());
@@ -195,6 +219,8 @@ mod tests {
         assert!(Up::read(&mut [2u8, 2, 0, 0, 0, 9, 1].as_slice()).is_err());
         assert!(Up::read(&mut [1u8, 1, 0, 0, 0, 0].as_slice()).is_err());
         assert!(Down::read(&mut [3u8, 2, 0, 0, 0, 0, 0].as_slice()).is_err());
+        assert!(Up::read(&mut [9u8, 1, 0, 0, 0, 0xff].as_slice()).is_err(), "UTF-8 non valido");
+        assert!(Up::read(&mut [9u8, 1, 0, 16, 0, 0].as_slice()).is_err(), "appunti troppo lunghi");
         assert!(Down::read(&mut [1u8, 1, 0, 0, 0, 99].as_slice()).is_err());
     }
 }

@@ -82,3 +82,71 @@ pub mod keys {
     pub fn attach(_: isize, _: Sender<Up>) {}
     pub fn detach(_: isize) {}
 }
+
+pub mod clipboard {
+    use std::path::PathBuf;
+    pub fn sequence() -> u32 {
+        0
+    }
+    pub fn text() -> Option<String> {
+        None
+    }
+    pub fn set_text(_: &str) {}
+    pub fn files() -> Vec<PathBuf> {
+        Vec::new()
+    }
+    pub fn choose_files(_: isize) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
+pub mod desktop {
+    pub fn follow() -> bool {
+        false
+    }
+}
+
+pub mod user {
+    use std::{io, path::PathBuf};
+    pub struct AsUser;
+    pub fn enter() -> io::Result<AsUser> {
+        Ok(AsUser)
+    }
+    impl AsUser {
+        pub fn downloads(&self) -> io::Result<PathBuf> {
+            std::env::home_dir().ok_or(io::ErrorKind::NotFound.into())
+        }
+    }
+}
+
+pub mod service {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[allow(dead_code)]
+    pub enum State {
+        Off = 0,
+        On = 1,
+        Outdated = 2,
+    }
+    pub fn journal_folder() -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn is_agent() -> bool {
+        false
+    }
+    pub fn state() -> State {
+        State::Off
+    }
+    pub fn command(_: &str) -> Option<i32> {
+        None
+    }
+    pub fn elevated(_: &str) -> bool {
+        false
+    }
+}
+
+pub mod notice {
+    pub struct Notice;
+    pub fn show(_: &str, _: impl Fn() + Send + 'static) -> std::io::Result<Notice> {
+        Ok(Notice)
+    }
+}

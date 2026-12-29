@@ -1,5 +1,6 @@
 //! Registro degli accessi, in %APPDATA%\\PIRI\\accessi.log.
 
+use crate::sys::service;
 use std::{
     fs,
     io::Write,
@@ -8,13 +9,17 @@ use std::{
 };
 
 pub fn log(line: &str) {
-    let base = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "HOME" });
-    let dir = base.map(PathBuf::from).unwrap_or_default().join("PIRI");
+    let dir = service::journal_folder().unwrap_or_else(own_folder);
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let _ = fs::create_dir_all(&dir);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join("accessi.log")) {
         let _ = writeln!(f, "{} {line}", utc(secs));
     }
+}
+
+fn own_folder() -> PathBuf {
+    let base = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "HOME" });
+    base.map(PathBuf::from).unwrap_or_default().join("PIRI")
 }
 
 /// Data e ora UTC, dall'algoritmo "civil from days" di Howard Hinnant.

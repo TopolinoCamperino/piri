@@ -1,6 +1,11 @@
 pub mod capture;
+pub mod clipboard;
+pub mod desktop;
 pub mod input;
 pub mod keys;
+pub mod notice;
+pub mod service;
+pub mod user;
 
 use windows::Win32::{
     Foundation::{LPARAM, RECT},

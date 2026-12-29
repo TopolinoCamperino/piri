@@ -4,9 +4,11 @@ use crate::{
     codec::{Picture, VideoEncoder},
     journal::log,
     pace::{Pace, START_BPS},
-    protocol::{Answer, Down, HELLO, PORT, Up},
-    sys::{Cursors, Rect, capture::Screen, input::Injector, screens},
-    tailnet::{self, Device, Network, Problem},
+    clip,
+    protocol::{Answer, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
+    sys::{Cursors, Rect, capture::Screen, clipboard, desktop, input::Injector, notice, screens, service, user},
+    tailnet::{self, Network, Problem},
+    transfer,
 };
 use std::{
     io::{self, Read},
@@ -27,42 +29,57 @@ pub enum Event {
     Network(Result<Network, Problem>),
     /// Questo PC sta ascoltando, oppure no (porta occupata).
     Listening(bool),
-    Started(Device),
-    Ended,
+    Service(service::State),
 }
 
 /// La sessione in corso, che chi è davanti al PC può interrompere.
 #[derive(Clone, Default)]
-pub struct Current(Arc<Mutex<Option<(TcpStream, Stop)>>>);
+pub struct Current(Arc<Mutex<Option<Active>>>);
+
+struct Active {
+    stream: TcpStream,
+    stop: Stop,
+    /// Il dispositivo che controlla: l'unico che può anche scambiare file.
+    device: String,
+}
 
 /// Diventa vero quando la sessione va chiusa: da quel momento nessun evento ha più effetto.
 type Stop = Arc<AtomicBool>;
 
 impl Current {
     pub fn interrupt(&self) {
-        if let Some((s, stop)) = &*self.0.lock().unwrap() {
-            stop.store(true, SeqCst);
-            let _ = s.shutdown(Shutdown::Both);
+        if let Some(a) = &*self.0.lock().unwrap() {
+            a.stop.store(true, SeqCst);
+            let _ = a.stream.shutdown(Shutdown::Both);
         }
     }
 
-    fn take_place(&self, s: &TcpStream) -> Option<Stop> {
+    fn take_place(&self, s: &TcpStream, device: &str) -> Option<Stop> {
         let mut slot = self.0.lock().unwrap();
         if slot.is_some() {
             return None;
         }
         let stop = Stop::default();
-        *slot = Some((s.try_clone().ok()?, stop.clone()));
+        *slot = Some(Active { stream: s.try_clone().ok()?, stop: stop.clone(), device: device.into() });
         Some(stop)
+    }
+
+    fn session_of(&self, device: &str) -> Option<Stop> {
+        self.0.lock().unwrap().as_ref().filter(|a| a.device == device).map(|a| a.stop.clone())
     }
 }
 
-pub fn run(current: Current, notify: impl Fn(Event) + Clone + Send + 'static) {
+pub fn run(agent: bool, current: Current, notify: impl Fn(Event)) {
     let mut listener: Option<TcpListener> = None;
     let mut bound = None;
     loop {
         let net = tailnet::read();
-        let want = net.as_ref().ok().map(|n| SocketAddr::new(n.me.ip, PORT));
+        // Con il servizio installato è lui ad ascoltare, non la finestra principale,
+        // che però prima porta a termine la sessione eventualmente in corso.
+        let state = if agent { service::State::Off } else { service::state() };
+        let mine = agent || state == service::State::Off || current.0.lock().unwrap().is_some();
+        let want = net.as_ref().ok().filter(|_| mine).map(|n| SocketAddr::new(n.me.ip, PORT));
+        notify(Event::Service(state));
         if want != bound || listener.is_none() {
             // Mai 0.0.0.0: senza Tailscale non si ascolta affatto.
             listener = want.and_then(|a| TcpListener::bind(a).ok());
@@ -77,11 +94,12 @@ pub fn run(current: Current, notify: impl Fn(Event) + Clone + Send + 'static) {
             }
         }
         notify(Event::Network(net));
-        let until = Instant::now() + Duration::from_secs(5);
+        let pause = if mine && listener.is_none() { 1 } else { 5 };
+        let until = Instant::now() + Duration::from_secs(pause);
         while Instant::now() < until {
             if let Some(Ok((stream, from))) = listener.as_ref().map(|l| l.accept()) {
-                let (current, notify) = (current.clone(), notify.clone());
-                thread::spawn(move || welcome(stream, from, &current, notify));
+                let current = current.clone();
+                thread::spawn(move || welcome(stream, from, &current));
             } else {
                 thread::sleep(Duration::from_millis(50));
             }
@@ -89,7 +107,7 @@ pub fn run(current: Current, notify: impl Fn(Event) + Clone + Send + 'static) {
     }
 }
 
-fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current, notify: impl Fn(Event)) {
+fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(SILENCE));
@@ -109,21 +127,69 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current, notify: i
         let _ = Down::Answer(Answer::Version).write(&mut stream);
         return;
     }
-    let Some(stop) = current.take_place(&stream) else {
+    let mut purpose = [0];
+    if stream.read_exact(&mut purpose).is_err() {
+        return;
+    }
+    if purpose[0] != SESSION {
+        // Solo chi sta già controllando questo PC, quindi con l'avviso visibile.
+        let Some(stop) = current.session_of(&caller.id) else {
+            let _ = Down::Answer(Answer::Refused).write(&mut stream);
+            return;
+        };
+        let what = if purpose[0] == PUSH { "ricezione" } else { "invio" };
+        match exchange(&mut stream, purpose[0], &stop) {
+            Ok(n) => log(&format!("{what} file con {}: {n}", caller.name)),
+            Err(e) => log(&format!("{what} file con {} non riuscito: {e}", caller.name)),
+        }
+        return;
+    }
+    let Some(stop) = current.take_place(&stream, &caller.id) else {
         let _ = Down::Answer(Answer::Busy).write(&mut stream);
         return;
     };
     log(&format!("inizio sessione da {} ({})", caller.name, caller.ip));
-    let name = caller.name.clone();
-    notify(Event::Started(caller));
-    let end = serve(stream, stop.clone());
+    let name = caller.name;
+    let button = current.clone();
+    // Senza avviso a schermo la sessione non comincia nemmeno.
+    let end = notice::show(&name, move || button.interrupt())
+        .map_err(|e| format!("avviso non mostrabile: {e}"))
+        .and_then(|_visible| serve(stream, stop.clone()));
     current.0.lock().unwrap().take();
-    notify(Event::Ended);
-    let why = if stop.load(SeqCst) { "interrotta da questo PC".into() } else { end.err().unwrap_or("chiusa".into()) };
+    let interrupted = stop.swap(true, SeqCst); // ferma anche i file in viaggio
+    let why = if interrupted { "interrotta da questo PC".into() } else { end.err().unwrap_or("chiusa".into()) };
     log(&format!("fine sessione da {name}: {why}"));
 }
 
+fn exchange(stream: &mut TcpStream, purpose: u8, stop: &AtomicBool) -> io::Result<usize> {
+    transfer::prepare(stream)?;
+    let mut going = |_, _| !stop.load(SeqCst);
+    // Da qui in poi si agisce con i permessi di chi usa il PC, non con quelli del servizio.
+    let Ok(user) = user::enter() else {
+        Down::Answer(Answer::NoUser).write(stream)?;
+        return Err(io::Error::other("nessun utente collegato a Windows"));
+    };
+    match purpose {
+        PUSH => {
+            let folder = user.downloads()?;
+            Down::Answer(Answer::Accepted).write(stream)?;
+            transfer::receive(stream, &folder, &mut going)
+        }
+        PULL => {
+            let files = clipboard::files();
+            if files.is_empty() {
+                Down::Answer(Answer::Nothing).write(stream)?;
+                return Ok(0);
+            }
+            Down::Answer(Answer::Accepted).write(stream)?;
+            transfer::send(stream, &files, &mut going)
+        }
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
 enum Inner {
+    Clipboard(String),
     Ack(u32, Instant),
     Screen(u8),
 }
@@ -136,12 +202,19 @@ fn serve(mut stream: TcpStream, interrupted: Stop) -> Result<(), String> {
     let (tx, rx) = channel();
     let input = stream.try_clone().map_err(text)?;
     let over = Stop::default();
+    let text_tx = tx.clone();
+    let shared_text = clip::attach(false, move |text| {
+        let _ = text_tx.send(Inner::Clipboard(text));
+    });
     let reader = {
         let (area, over, interrupted) = (area.clone(), over.clone(), interrupted.clone());
-        let stop = move || over.load(SeqCst) || interrupted.load(SeqCst);
-        thread::spawn(move || receive(input, &area, &tx, stop))
+        thread::spawn(move || {
+            let stop = || over.load(SeqCst) || interrupted.load(SeqCst);
+            receive(input, &area, &tx, &shared_text, stop);
+            over.store(true, SeqCst);
+        })
     };
-    let result = stream_video(&mut stream, &mut screen, index, &area, &rx);
+    let result = stream_video(&over, &mut stream, &mut screen, index, &area, &rx);
     // Chiude anche la lettura, che rilascia i tasti rimasti premuti.
     over.store(true, SeqCst);
     let _ = stream.shutdown(Shutdown::Both);
@@ -165,7 +238,7 @@ fn data_ready(stream: &TcpStream, stop: &impl Fn() -> bool) -> bool {
     false
 }
 
-fn receive(mut stream: TcpStream, area: &Mutex<Rect>, tx: &Sender<Inner>, stop: impl Fn() -> bool) {
+fn receive(mut stream: TcpStream, area: &Mutex<Rect>, tx: &Sender<Inner>, shared_text: &clip::Link, stop: impl Fn() -> bool) {
     let mut injector = Injector::default();
     while data_ready(&stream, &stop) {
         let Ok(event) = Up::read(&mut stream) else { break };
@@ -175,6 +248,10 @@ fn receive(mut stream: TcpStream, area: &Mutex<Rect>, tx: &Sender<Inner>, stop: 
         let sent = match event {
             Up::Ack { seq } => tx.send(Inner::Ack(seq, Instant::now())),
             Up::Screen { index } => tx.send(Inner::Screen(index)),
+            Up::Clipboard(text) => {
+                shared_text.received(text);
+                Ok(())
+            }
             other => {
                 let rect = *area.lock().unwrap();
                 injector.apply(other, rect);
@@ -188,6 +265,7 @@ fn receive(mut stream: TcpStream, area: &Mutex<Rect>, tx: &Sender<Inner>, stop: 
 }
 
 fn stream_video(
+    over: &AtomicBool,
     stream: &mut TcpStream,
     screen: &mut Screen,
     mut index: u8,
@@ -208,7 +286,17 @@ fn stream_video(
     let mut shown = count(screens().len());
     send(stream, Down::Screens { count: shown, current: index })?;
 
-    loop {
+    let mut followed = start;
+    while !over.load(SeqCst) {
+        // Blocco e UAC vivono su un altro desktop: se siamo il servizio, lo seguiamo.
+        if followed.elapsed() > Duration::from_millis(200) {
+            followed = Instant::now();
+            if desktop::follow()
+                && let Ok((new, i)) = Screen::open(index)
+            {
+                (*screen, index) = (new, i);
+            }
+        }
         // Attende conferme e richieste solo per il tempo che avanza prima del prossimo fotogramma.
         let idle = if pace.may_send() {
             FRAME.saturating_sub(last_frame.elapsed())
@@ -223,6 +311,7 @@ fn stream_video(
         while let Some(m) = message {
             match m {
                 Inner::Ack(seq, at) => pace.acked(seq, at),
+                Inner::Clipboard(text) => send(stream, Down::Clipboard(text))?,
                 Inner::Screen(wanted) => {
                     (*screen, index) = Screen::open(wanted)?;
                     *area.lock().unwrap() = screen.rect();
@@ -282,6 +371,7 @@ fn stream_video(
         pace.sent(seq, last_frame);
         send(stream, Down::Video { seq, data })?;
     }
+    Ok(())
 }
 
 #[cfg(all(test, not(windows)))]
@@ -335,8 +425,9 @@ mod tests {
         let mut c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (s, _) = listener.accept().unwrap();
         let current = Current::default();
-        let stop = current.take_place(&s).unwrap();
-        assert!(current.take_place(&s).is_none(), "una sessione alla volta");
+        let stop = current.take_place(&s, "a").unwrap();
+        assert!(current.take_place(&s, "b").is_none(), "una sessione alla volta");
+        assert!(current.session_of("a").is_some() && current.session_of("b").is_none());
         let server = thread::spawn(move || serve(s, stop));
         for _ in 0..5 {
             Down::read(&mut c).unwrap();

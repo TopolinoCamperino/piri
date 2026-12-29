@@ -1,8 +1,11 @@
 //! Mouse e tastiera ricevuti, riprodotti su questo PC.
 
-use super::Rect;
+use super::{Rect, desktop};
 use crate::protocol::Up;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 use windows::Win32::UI::{
     Input::KeyboardAndMouse::*,
     WindowsAndMessaging::{
@@ -19,10 +22,16 @@ pub const TAG: usize = 0x5049_5249;
 pub struct Injector {
     keys: HashSet<(u16, bool)>,
     buttons: HashSet<u8>,
+    checked: Option<Instant>,
 }
 
 impl Injector {
     pub fn apply(&mut self, event: Up, screen: Rect) {
+        // Si controlla di rado: aprire il desktop attivo a ogni movimento sarebbe uno spreco.
+        if self.checked.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
+            desktop::follow();
+            self.checked = Some(Instant::now());
+        }
         match event {
             Up::Move { x, y } => {
                 let (dx, dy) = to_virtual(x, y, screen, virtual_desktop());
@@ -45,7 +54,7 @@ impl Injector {
                 key(scan, ext, down);
             }
             Up::ReleaseAll => self.release(),
-            Up::Ack { .. } | Up::Screen { .. } | Up::Ping => {}
+            Up::Ack { .. } | Up::Screen { .. } | Up::Ping | Up::Clipboard(_) => {}
         }
     }
 
@@ -130,7 +139,9 @@ fn key(scan: u16, ext: bool, down: bool) {
 fn send(input: INPUT) {
     // SAFETY: una sola struttura, con la dimensione corretta.
     unsafe {
-        SendInput(&[input], size_of::<INPUT>() as i32);
+        if SendInput(&[input], size_of::<INPUT>() as i32) == 0 && desktop::follow() {
+            SendInput(&[input], size_of::<INPUT>() as i32);
+        }
     }
 }
 

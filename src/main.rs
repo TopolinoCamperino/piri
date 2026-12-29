@@ -1,12 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod client;
+mod clip;
 mod codec;
 mod host;
 mod journal;
 mod pace;
 mod protocol;
 mod tailnet;
+mod transfer;
 
 #[cfg(not(windows))]
 #[path = "other.rs"]
@@ -15,9 +17,21 @@ mod sys;
 #[path = "win/mod.rs"]
 mod sys;
 
+use client::{Job, Outcome};
 use protocol::Up;
-use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, PhysicalPosition, VecModel};
-use std::{cell::RefCell, collections::HashMap, net::IpAddr, rc::Rc};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, ModelRc, Timer, VecModel,
+    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    net::IpAddr,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst},
+    time::Duration,
+};
 
 slint::include_modules!();
 
@@ -25,21 +39,33 @@ struct Viewer {
     window: ViewerWindow,
     link: client::Link,
     handle: isize,
+    ip: IpAddr,
+    /// Trasferimento in corso: metterlo a vero lo annulla.
+    transfer: Option<Arc<AtomicBool>>,
+    /// File in attesa del proprio turno.
+    queue: Vec<PathBuf>,
 }
 
 /// Tutto ciò che appartiene al thread dell'interfaccia.
 #[derive(Default)]
 struct App {
     main: Option<MainWindow>,
-    notice: Option<NoticeWindow>,
     viewers: HashMap<String, Viewer>,
-    current: host::Current,
 }
 
 thread_local!(static APP: RefCell<App> = RefCell::default());
 
 fn main() -> Result<(), slint::PlatformError> {
     sys::prepare();
+    let argument = std::env::args().nth(1).unwrap_or_default();
+    if let Some(code) = sys::service::command(&argument) {
+        std::process::exit(code);
+    }
+    if sys::service::is_agent() {
+        // Il servizio non ha interfaccia: solo l'ascolto e l'avviso.
+        host::run(true, host::Current::default(), |_| {});
+        return Ok(());
+    }
     let main = MainWindow::new()?;
     main.global::<Lang>().set_en(!sys::italian());
     main.on_open(|id, name, ip| {
@@ -47,13 +73,23 @@ fn main() -> Result<(), slint::PlatformError> {
             open_viewer(id.into(), name.into(), ip);
         }
     });
-    let current = host::Current::default();
-    APP.with_borrow_mut(|a| {
-        a.main = Some(main.clone_strong());
-        a.current = current.clone();
+    main.on_set_always(|on| {
+        let Some(main) = APP.with_borrow(|a| a.main.as_ref().map(|m| m.clone_strong())) else { return };
+        main.set_busy(true);
+        std::thread::spawn(move || {
+            sys::service::elevated(if on { "--install" } else { "--detach" });
+            let state = sys::service::state();
+            let _ = slint::invoke_from_event_loop(move || {
+                on_host(host::Event::Service(state));
+                if let Some(m) = APP.with_borrow(|a| a.main.as_ref().map(|m| m.clone_strong())) {
+                    m.set_busy(false);
+                }
+            });
+        });
     });
-    std::thread::spawn(move || {
-        host::run(current, |e| {
+    APP.with_borrow_mut(|a| a.main = Some(main.clone_strong()));
+    std::thread::spawn(|| {
+        host::run(false, host::Current::default(), |e| {
             let _ = slint::invoke_from_event_loop(move || on_host(e));
         });
     });
@@ -81,39 +117,8 @@ fn on_host(event: host::Event) {
             tailnet::Problem::NotConnected => 2,
         }),
         host::Event::Listening(ok) => main.set_listening(ok),
-        host::Event::Started(device) => {
-            if show_notice(&device.name).is_err() {
-                // Senza avviso visibile la sessione non deve proseguire.
-                APP.with_borrow(|a| a.current.interrupt());
-            }
-        }
-        host::Event::Ended => {
-            if let Some(n) = APP.with_borrow_mut(|a| a.notice.take()) {
-                let _ = n.hide();
-            }
-        }
+        host::Event::Service(state) => main.set_always(state as i32),
     }
-}
-
-fn show_notice(who: &str) -> Result<(), slint::PlatformError> {
-    let notice = NoticeWindow::new()?;
-    notice.global::<Lang>().set_en(!sys::italian());
-    notice.set_who(who.into());
-    notice.on_stop(|| APP.with_borrow(|a| a.current.interrupt()));
-    notice.window().on_close_requested(|| {
-        APP.with_borrow(|a| a.current.interrupt());
-        CloseRequestResponse::KeepWindowShown
-    });
-    notice.show()?;
-    if let Some(s) = sys::screens().first() {
-        let scale = notice.window().scale_factor();
-        let (w, h) = (300.0 * scale, 44.0 * scale);
-        let x = s.right - (w + 16.0 * scale) as i32;
-        let y = s.bottom - (h + 64.0 * scale) as i32;
-        notice.window().set_position(PhysicalPosition::new(x, y));
-    }
-    APP.with_borrow_mut(|a| a.notice = Some(notice));
-    Ok(())
 }
 
 fn open_viewer(id: String, name: String, ip: IpAddr) {
@@ -158,6 +163,28 @@ fn open_viewer(id: String, name: String, ip: IpAddr) {
         }
     });
     let key = id.clone();
+    window.on_send_files(move || {
+        let owner = APP.with_borrow(|a| a.viewers.get(&key).map_or(0, |v| v.handle));
+        let key = key.clone();
+        std::thread::spawn(move || {
+            let files = sys::clipboard::choose_files(owner);
+            let _ = slint::invoke_from_event_loop(move || queue_files(&key, files));
+        });
+    });
+    let key = id.clone();
+    window.on_fetch_files(move || start_transfer(&key, Job::Fetch));
+    let key = id.clone();
+    window.on_cancel_transfer(move || {
+        APP.with_borrow_mut(|a| {
+            if let Some(v) = a.viewers.get_mut(&key) {
+                v.queue.clear();
+                if let Some(t) = &v.transfer {
+                    t.store(true, SeqCst);
+                }
+            }
+        });
+    });
+    let key = id.clone();
     window.on_quit(move || close_viewer(&key));
     let (key, n) = (id.clone(), name);
     window.on_again(move || {
@@ -172,7 +199,8 @@ fn open_viewer(id: String, name: String, ip: IpAddr) {
     if window.show().is_err() {
         return;
     }
-    APP.with_borrow_mut(|a| a.viewers.insert(id, Viewer { window, link, handle: 0 }));
+    accept_drops(&window, &id);
+    APP.with_borrow_mut(|a| a.viewers.insert(id, Viewer { window, link, handle: 0, ip, transfer: None, queue: Vec::new() }));
 }
 
 fn connect(window: &ViewerWindow, id: &str, ip: IpAddr) -> client::Link {
@@ -220,8 +248,75 @@ fn on_client(window: &ViewerWindow, id: &str, event: client::Event) {
     }
 }
 
+/// File trascinati nella finestra. Windows li annuncia uno per volta: si aspetta che ci siano tutti.
+fn accept_drops(window: &ViewerWindow, id: &str) {
+    let (weak, id, timer) = (window.as_weak(), id.to_owned(), Timer::default());
+    let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    window.window().on_winit_window_event(move |_, event| {
+        let Some(w) = weak.upgrade() else { return EventResult::Propagate };
+        match event {
+            WindowEvent::HoveredFile(_) => w.set_dropping(w.get_live()),
+            WindowEvent::HoveredFileCancelled => w.set_dropping(false),
+            WindowEvent::DroppedFile(path) => {
+                w.set_dropping(false);
+                dropped.borrow_mut().push(path.clone());
+                let (dropped, id) = (dropped.clone(), id.clone());
+                timer.start(slint::TimerMode::SingleShot, Duration::from_millis(100), move || {
+                    queue_files(&id, dropped.take());
+                });
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
+fn queue_files(id: &str, files: Vec<PathBuf>) {
+    let ready = APP.with_borrow_mut(|a| {
+        let v = a.viewers.get_mut(id).filter(|v| v.window.get_live())?;
+        v.queue.extend(files);
+        (v.transfer.is_none() && !v.queue.is_empty()).then(|| std::mem::take(&mut v.queue))
+    });
+    if let Some(files) = ready {
+        start_transfer(id, Job::Send(files));
+    }
+}
+
+fn start_transfer(id: &str, job: Job) {
+    APP.with_borrow_mut(|a| {
+        let Some(v) = a.viewers.get_mut(id).filter(|v| v.transfer.is_none()) else { return };
+        v.window.set_transfer(if matches!(job, Job::Fetch) { 2 } else { 1 });
+        v.window.set_progress(0.0);
+        let (weak, key) = (v.window.as_weak(), id.to_owned());
+        let w = weak.clone();
+        v.transfer = Some(client::transfer(
+            v.ip,
+            job,
+            move |part| {
+                let _ = w.upgrade_in_event_loop(move |w| w.set_progress(part));
+            },
+            move |outcome| {
+                let _ = weak.upgrade_in_event_loop(move |w| end_transfer(&w, &key, outcome));
+            },
+        ));
+    });
+}
+
+fn end_transfer(window: &ViewerWindow, id: &str, outcome: Outcome) {
+    window.set_transfer(outcome as i32);
+    APP.with_borrow_mut(|a| {
+        if let Some(v) = a.viewers.get_mut(id) {
+            v.transfer = None;
+        }
+    });
+    queue_files(id, Vec::new());
+}
+
 fn close_viewer(id: &str) {
     if let Some(v) = APP.with_borrow_mut(|a| a.viewers.remove(id)) {
+        if let Some(t) = &v.transfer {
+            t.store(true, SeqCst);
+        }
         sys::keys::detach(v.handle);
         let _ = v.window.hide();
     }

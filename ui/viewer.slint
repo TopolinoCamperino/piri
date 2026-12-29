@@ -15,6 +15,13 @@ export component ViewerWindow inherits Window {
     callback pointer-button(int, bool);
     callback wheel(float, float);
     callback pick-screen(int);
+    // 0 niente, 1 invio, 2 ricezione, 3 inviati, 4 salvati, 5 non riuscito, 6 niente di copiato, 7 nessun utente
+    in-out property <int> transfer;
+    in property <float> progress;
+    in property <bool> dropping;
+    callback send-files;
+    callback fetch-files;
+    callback cancel-transfer;
     callback toggle-fullscreen;
     callback again;
     callback quit;
@@ -109,6 +116,16 @@ export component ViewerWindow inherits Window {
                     clicked => { root.pick-screen(i); }
                 }
                 Action {
+                    text: Lang.en ? "Send files" : "Invia file";
+                    ink: #f1f2f4;
+                    clicked => { root.send-files(); }
+                }
+                Action {
+                    text: Lang.en ? "Get copied files" : "Prendi file copiati";
+                    ink: #f1f2f4;
+                    clicked => { root.fetch-files(); }
+                }
+                Action {
                     text: Lang.en ? "Full screen" : "Schermo intero";
                     ink: #f1f2f4;
                     clicked => { root.toggle-fullscreen(); }
@@ -118,6 +135,68 @@ export component ViewerWindow inherits Window {
                     ink: #f1f2f4;
                     clicked => { root.quit(); }
                 }
+            }
+        }
+    }
+
+    if root.ready && root.dropping: Rectangle {
+        background: #101113c0;
+        Text {
+            text: (Lang.en ? "Drop to send to " : "Rilascia per inviare a ") + root.name;
+            color: #f1f2f4;
+            font-size: 18px;
+        }
+    }
+
+    if root.live && root.transfer != 0: Rectangle {
+        width: 340px;
+        height: 60px;
+        x: 16px;
+        y: root.height - self.height - 16px;
+        border-radius: 12px;
+        background: #1c1e22;
+        // Copre il video: i clic qui non vanno all'altro PC.
+        TouchArea { }
+        Timer {
+            interval: 5s;
+            running: root.transfer >= 3;
+            triggered => { root.transfer = 0; }
+        }
+        HorizontalLayout {
+            padding: 14px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                horizontal-stretch: 1;
+                Text {
+                    color: #f1f2f4;
+                    font-size: 13px;
+                    overflow: elide;
+                    text: root.transfer == 1 ? (Lang.en ? "Sending… " : "Invio… ") + round(root.progress * 100) + "%"
+                        : root.transfer == 2 ? (Lang.en ? "Receiving… " : "Ricezione… ") + round(root.progress * 100) + "%"
+                        : root.transfer == 3 ? (Lang.en ? "Sent: they are in Downloads there" : "Inviati: sono in Download sull'altro PC")
+                        : root.transfer == 4 ? (Lang.en ? "Saved in Downloads" : "Salvati in Download")
+                        : root.transfer == 6 ? (Lang.en ? "Copy the files there first (Ctrl+C)" : "Prima copia i file sull'altro PC (Ctrl+C)")
+                        : root.transfer == 7 ? (Lang.en ? "Nobody is signed in there" : "Sull'altro PC nessuno ha fatto l'accesso")
+                        : (Lang.en ? "Transfer failed" : "Trasferimento non riuscito");
+                }
+                if root.transfer <= 2: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff20;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.progress;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            if root.transfer <= 2: Action {
+                text: Lang.en ? "Cancel" : "Annulla";
+                ink: #f1f2f4;
+                clicked => { root.cancel-transfer(); }
             }
         }
     }

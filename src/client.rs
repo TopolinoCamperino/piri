@@ -2,14 +2,18 @@
 
 use crate::{
     codec::VideoDecoder,
-    protocol::{Answer, Down, HELLO, PORT, Up},
+    clip,
+    protocol::{Answer, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
+    sys::user, transfer,
 };
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::{
-    io::Write,
+    io::{self, Write},
+    path::PathBuf,
     net::{IpAddr, Shutdown, SocketAddr, TcpStream},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -43,7 +47,7 @@ struct Shared {
     /// Solo il più recente: se l'interfaccia è in ritardo, i vecchi si saltano.
     frame: Mutex<Option<(Pixels, u32)>>,
     stream: Mutex<Option<TcpStream>>,
-    closed: std::sync::atomic::AtomicBool,
+    closed: AtomicBool,
 }
 
 pub struct Link {
@@ -55,9 +59,9 @@ impl Link {
     pub fn open(ip: IpAddr, notify: impl Fn(Event) + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         let (events, rx) = channel();
-        let s = shared.clone();
+        let (s, tx) = (shared.clone(), events.clone());
         thread::spawn(move || {
-            let end = session(SocketAddr::new(ip, PORT), &s, rx, &notify);
+            let end = session(SocketAddr::new(ip, PORT), &s, &tx, rx, &notify);
             notify(Event::Ended(end));
         });
         Self { shared, events }
@@ -73,14 +77,14 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.shared.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shared.closed.store(true, SeqCst);
         if let Some(s) = &*self.shared.stream.lock().unwrap() {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
 }
 
-fn session(to: SocketAddr, shared: &Shared, rx: Receiver<Up>, notify: &impl Fn(Event)) -> End {
+fn session(to: SocketAddr, shared: &Shared, events: &Sender<Up>, rx: Receiver<Up>, notify: &impl Fn(Event)) -> End {
     let Ok(mut stream) = TcpStream::connect_timeout(&to, Duration::from_secs(8)) else {
         return End::Unreachable;
     };
@@ -89,7 +93,7 @@ fn session(to: SocketAddr, shared: &Shared, rx: Receiver<Up>, notify: &impl Fn(E
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
     let Ok(writer) = stream.try_clone() else { return End::Closed };
     *shared.stream.lock().unwrap() = stream.try_clone().ok();
-    if shared.closed.load(std::sync::atomic::Ordering::SeqCst) || stream.write_all(&HELLO).is_err() {
+    if shared.closed.load(SeqCst) || greet(&mut stream, SESSION).is_err() {
         return End::Closed;
     }
     match Down::read(&mut stream) {
@@ -101,6 +105,10 @@ fn session(to: SocketAddr, shared: &Shared, rx: Receiver<Up>, notify: &impl Fn(E
     }
     notify(Event::Connected);
     thread::spawn(move || send_events(writer, &rx));
+    let to_peer = events.clone();
+    let shared_text = clip::attach(true, move |text| {
+        let _ = to_peer.send(Up::Clipboard(text));
+    });
 
     let Ok(mut decoder) = VideoDecoder::new() else { return End::Closed };
     while let Ok(message) = Down::read(&mut stream) {
@@ -117,6 +125,7 @@ fn session(to: SocketAddr, shared: &Shared, rx: Receiver<Up>, notify: &impl Fn(E
             Down::Screens { count, current } => notify(Event::Screens { count, current }),
             Down::Cursor(c) => notify(Event::Cursor(c)),
             Down::Latency(ms) => notify(Event::Latency(ms)),
+            Down::Clipboard(text) => shared_text.received(text),
             Down::Ping => {}
             Down::Answer(_) => break,
         }
@@ -143,13 +152,79 @@ fn send_events(mut stream: TcpStream, rx: &Receiver<Up>) {
         while let Some(event) = next {
             next = rx.try_recv().ok();
             // Di più spostamenti di fila conta solo l'ultimo.
-            if matches!((event, next), (Up::Move { .. }, Some(Up::Move { .. }))) {
+            if matches!((&event, &next), (Up::Move { .. }, Some(Up::Move { .. }))) {
                 continue;
             }
             let _ = event.write(&mut batch);
         }
         if stream.write_all(&batch).is_err() {
             return;
+        }
+    }
+}
+
+fn greet(stream: &mut TcpStream, purpose: u8) -> io::Result<()> {
+    stream.write_all(&HELLO)?;
+    stream.write_all(&[purpose])
+}
+
+pub enum Job {
+    Send(Vec<PathBuf>),
+    /// Prende i file copiati (Ctrl+C) sull'altro PC.
+    Fetch,
+}
+
+/// Numeri usati da ui/viewer.slint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Sent = 3,
+    Saved = 4,
+    Failed = 5,
+    NothingCopied = 6,
+    NobodyLoggedIn = 7,
+    Cancelled = 0,
+}
+
+/// I file viaggiano su una connessione propria. Mettere a vero il valore restituito li annulla.
+pub fn transfer(
+    ip: IpAddr,
+    job: Job,
+    progress: impl Fn(f32) + Send + 'static,
+    done: impl FnOnce(Outcome) + Send + 'static,
+) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    thread::spawn(move || {
+        let outcome = run_job(SocketAddr::new(ip, PORT), &job, &stop, &progress);
+        done(if stop.load(SeqCst) { Outcome::Cancelled } else { outcome.unwrap_or(Outcome::Failed) });
+    });
+    cancel
+}
+
+fn run_job(to: SocketAddr, job: &Job, stop: &AtomicBool, progress: &impl Fn(f32)) -> io::Result<Outcome> {
+    let mut stream = TcpStream::connect_timeout(&to, Duration::from_secs(8))?;
+    transfer::prepare(&stream)?;
+    greet(&mut stream, if matches!(job, Job::Fetch) { PULL } else { PUSH })?;
+    match Down::read(&mut stream)? {
+        Down::Answer(Answer::Accepted) => {}
+        Down::Answer(Answer::Nothing) => return Ok(Outcome::NothingCopied),
+        Down::Answer(Answer::NoUser) => return Ok(Outcome::NobodyLoggedIn),
+        _ => return Ok(Outcome::Failed),
+    }
+    let mut last = -1.0;
+    let mut watch = |done: u64, total: u64| {
+        let part = if total == 0 { 1.0 } else { (done as f64 / total as f64) as f32 };
+        if part - last >= 0.005 {
+            last = part;
+            progress(part);
+        }
+        !stop.load(SeqCst)
+    };
+    match job {
+        Job::Send(paths) => transfer::send(&mut stream, paths, &mut watch).map(|_| Outcome::Sent),
+        Job::Fetch => {
+            let folder = user::enter()?.downloads()?;
+            transfer::receive(&mut stream, &folder, &mut watch).map(|_| Outcome::Saved)
         }
     }
 }
