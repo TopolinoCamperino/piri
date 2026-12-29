@@ -1,0 +1,149 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Lang, Action } from "theme.slint";
+import { ViewerWindow } from "viewer.slint";
+export { ViewerWindow, Lang }
+
+export struct Pc {
+    id: string,
+    name: string,
+    ip: string,
+    online: bool,
+}
+
+export component MainWindow inherits Window {
+    in property <string> me;
+    in property <[Pc]> pcs;
+    // 0 tutto bene, 1 Tailscale non installato, 2 Tailscale non connesso
+    in property <int> problem;
+    in property <bool> listening: true;
+    callback open(string, string, string);
+
+    title: "PIRI";
+    icon: @image-url("../assets/piri.png");
+    preferred-width: 380px;
+    preferred-height: 520px;
+    min-width: 320px;
+    min-height: 320px;
+    background: Theme.back;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "PIRI";
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.ink;
+            }
+            Text {
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+                text: root.problem != 0 ? (Lang.en ? "This PC is not reachable" : "Questo PC non è raggiungibile")
+                    : !root.listening ? (Lang.en ? "PIRI is already open on this PC" : "PIRI è già aperto su questo PC")
+                    : root.me == "" ? (Lang.en ? "Reading Tailscale…" : "Lettura di Tailscale…")
+                    : (Lang.en ? "This PC is reachable as " : "Questo PC è raggiungibile come ") + root.me;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+
+        if root.problem != 0 || root.pcs.length == 0: Text {
+            vertical-stretch: 1;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: Theme.dim;
+            font-size: 14px;
+            text: root.problem == 1 ? (Lang.en ? "Tailscale is not installed." : "Tailscale non è installato.")
+                : root.problem == 2 ? (Lang.en ? "Tailscale is not connected. Open it and sign in." : "Tailscale non è connesso. Aprilo e accedi.")
+                : (Lang.en ? "No other Windows PC in your Tailscale network." : "Nessun altro PC Windows nella tua rete Tailscale.");
+        }
+        if root.problem == 0 && root.pcs.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                for pc in root.pcs: Rectangle {
+                    height: 56px;
+                    border-radius: 10px;
+                    background: row.has-hover && pc.online ? Theme.line : Theme.soft;
+                    opacity: pc.online ? 1 : 0.55;
+                    accessible-role: button;
+                    accessible-label: pc.name;
+                    accessible-enabled: pc.online;
+                    accessible-action-default => { root.open(pc.id, pc.name, pc.ip); }
+                    row := TouchArea {
+                        enabled: pc.online;
+                        mouse-cursor: pc.online ? pointer : default;
+                        clicked => { root.open(pc.id, pc.name, pc.ip); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: pc.online ? Theme.good : Theme.dim;
+                            }
+                        }
+                        Text {
+                            text: pc.name;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            color: Theme.ink;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: pc.online ? pc.ip : "offline";
+                            vertical-alignment: center;
+                            color: Theme.dim;
+                            font-size: 12px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component NoticeWindow inherits Window {
+    in property <string> who;
+    callback stop;
+    title: "PIRI";
+    icon: @image-url("../assets/piri.png");
+    always-on-top: true;
+    no-frame: true;
+    width: 300px;
+    height: 44px;
+    background: #1c1e22;
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.who + (Lang.en ? " is connected" : " è collegato");
+            overflow: elide;
+            vertical-alignment: center;
+            color: #f1f2f4;
+            font-size: 13px;
+        }
+        Action {
+            text: Lang.en ? "Stop" : "Interrompi";
+            ink: #f1f2f4;
+            clicked => { root.stop(); }
+        }
+    }
+}

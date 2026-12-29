@@ -1,0 +1,161 @@
+import { Theme, Lang, Action } from "theme.slint";
+
+export component ViewerWindow inherits Window {
+    in property <string> name;
+    in property <image> picture;
+    in property <bool> live;
+    // 0 in corso, 1 irraggiungibile, 2 rifiutato, 3 occupato, 4 versione diversa, 5 chiuso
+    in property <int> end;
+    in property <int> screens: 1;
+    in property <int> screen;
+    in property <int> pointer;
+    in property <int> latency;
+
+    callback pointer-moved(float, float);
+    callback pointer-button(int, bool);
+    callback wheel(float, float);
+    callback pick-screen(int);
+    callback toggle-fullscreen;
+    callback again;
+    callback quit;
+
+    title: root.name + " - PIRI";
+    icon: @image-url("../assets/piri.png");
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    min-width: 480px;
+    min-height: 270px;
+    background: #101113;
+
+    property <bool> ready: root.live && root.picture.width > 0;
+    property <float> scale: root.picture.width == 0 ? 1 : min(root.width / 1px / root.picture.width, root.height / 1px / root.picture.height);
+
+    if root.ready: Image {
+        source: root.picture;
+        width: root.picture.width * root.scale * 1px;
+        height: root.picture.height * root.scale * 1px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        image-fit: fill;
+
+        area := TouchArea {
+            mouse-cursor: root.pointer == 1 ? MouseCursor.text
+                : root.pointer == 2 ? MouseCursor.pointer
+                : root.pointer == 3 ? MouseCursor.ew-resize
+                : root.pointer == 4 ? MouseCursor.ns-resize
+                : root.pointer == 5 ? MouseCursor.nwse-resize
+                : root.pointer == 6 ? MouseCursor.nesw-resize
+                : root.pointer == 7 ? MouseCursor.move
+                : root.pointer == 8 ? MouseCursor.wait
+                : root.pointer == 9 ? MouseCursor.crosshair
+                : root.pointer == 10 ? MouseCursor.not-allowed
+                : MouseCursor.default;
+            pointer-event(e) => {
+                root.pointer-moved(self.mouse-x / self.width, self.mouse-y / self.height);
+                if (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
+                    root.pointer-button(
+                        e.button == PointerEventButton.right ? 1
+                            : e.button == PointerEventButton.middle ? 2
+                            : e.button == PointerEventButton.back ? 3
+                            : e.button == PointerEventButton.forward ? 4 : 0,
+                        e.kind == PointerEventKind.down);
+                }
+            }
+            scroll-event(e) => {
+                root.wheel(e.delta-x / 1px, e.delta-y / 1px);
+                accept
+            }
+        }
+    }
+
+    // Barra a scomparsa: una lineetta in alto che si apre al passaggio del mouse.
+    if root.ready: pill := Rectangle {
+        property <bool> open: hover.has-hover;
+        y: 0;
+        x: (parent.width - self.width) / 2;
+        width: self.open ? bar.preferred-width : 72px;
+        height: self.open ? 44px : 12px;
+        clip: true;
+        background: self.open ? #1c1e22 : transparent;
+        border-bottom-left-radius: 12px;
+        border-bottom-right-radius: 12px;
+
+        hover := TouchArea {
+            if !pill.open: Rectangle {
+                y: 3px;
+                width: 56px;
+                height: 4px;
+                border-radius: 2px;
+                background: #9a9fa9a0;
+            }
+            bar := HorizontalLayout {
+                visible: pill.open;
+                padding-left: 14px;
+                padding-right: 6px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 6px;
+                Text {
+                    text: root.name + (root.latency > 0 ? "  ·  " + root.latency + " ms" : "");
+                    color: #f1f2f4;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 6px; }
+                for i in root.screens > 1 ? root.screens : 0: Action {
+                    text: (Lang.en ? "Screen " : "Schermo ") + (i + 1);
+                    strong: i == root.screen;
+                    ink: #f1f2f4;
+                    clicked => { root.pick-screen(i); }
+                }
+                Action {
+                    text: Lang.en ? "Full screen" : "Schermo intero";
+                    ink: #f1f2f4;
+                    clicked => { root.toggle-fullscreen(); }
+                }
+                Action {
+                    text: Lang.en ? "Disconnect" : "Disconnetti";
+                    ink: #f1f2f4;
+                    clicked => { root.quit(); }
+                }
+            }
+        }
+    }
+
+    if !root.ready: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        Text {
+            horizontal-alignment: center;
+            color: #f1f2f4;
+            font-size: 16px;
+            text: root.end == 0 ? (Lang.en ? "Connecting to " : "Collegamento a ") + root.name + "…"
+                : root.end == 1 ? root.name + (Lang.en ? " does not answer" : " non risponde")
+                : root.end == 2 ? (Lang.en ? "This PC belongs to another Tailscale account" : "Questo PC appartiene a un altro account Tailscale")
+                : root.end == 3 ? root.name + (Lang.en ? " is already being controlled" : " è già controllato da un altro PC")
+                : root.end == 4 ? (Lang.en ? "The two PCs have different PIRI versions" : "I due PC hanno versioni diverse di PIRI")
+                : (Lang.en ? "Session ended" : "Sessione terminata");
+        }
+        if root.end == 1: Text {
+            horizontal-alignment: center;
+            color: #9a9fa9;
+            font-size: 13px;
+            text: Lang.en ? "Check that PIRI is open there and allowed by Windows Firewall."
+                : "Controlla che lì PIRI sia aperto e consentito da Windows Firewall.";
+        }
+        if root.end != 0: HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Action {
+                text: Lang.en ? "Try again" : "Riprova";
+                strong: true;
+                clicked => { root.again(); }
+            }
+            Action {
+                text: Lang.en ? "Close" : "Chiudi";
+                ink: #f1f2f4;
+                clicked => { root.quit(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+# Un solo .exe, senza DLL aggiuntive. Vale per la compilazione da Linux con MinGW.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "target-feature=+crt-static", "-L", "native=/usr/lib/gcc/x86_64-w64-mingw32/13-win32"]
+
+[env]
+CXXSTDLIB_x86_64_pc_windows_gnu = "static=stdc++"

@@ -1,0 +1,84 @@
+//! Sostituti per sviluppare e provare la sessione fuori da Windows:
+//! uno schermo disegnato e nessun evento reale.
+
+use crate::{codec::Picture, protocol::Up};
+use std::{
+    sync::{Mutex, mpsc::Sender},
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+pub static RECEIVED: Mutex<Vec<Up>> = Mutex::new(Vec::new());
+
+pub fn prepare() {}
+
+pub fn italian() -> bool {
+    std::env::var("LANG").is_ok_and(|l| l.starts_with("it"))
+}
+
+pub fn screens() -> Vec<Rect> {
+    [(0, 1280, 720), (1280, 2080, 600)]
+        .map(|(left, right, bottom)| Rect { left, top: 0, right, bottom })
+        .to_vec()
+}
+
+pub struct Cursors;
+impl Cursors {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn current(&self) -> u8 {
+        0
+    }
+}
+
+pub mod capture {
+    use super::*;
+
+    pub struct Screen(Rect, usize);
+
+    impl Screen {
+        pub fn open(index: u8) -> Result<(Self, u8), String> {
+            Ok((Self(screens()[index as usize % 2], 0), index % 2))
+        }
+        pub fn rect(&self) -> Rect {
+            self.0
+        }
+        pub fn grab(&mut self, pic: &mut Picture, wait: Duration) -> Result<bool, String> {
+            std::thread::sleep(wait);
+            self.1 += 1;
+            let (w, h) = ((self.0.right - self.0.left) as usize, self.0.bottom as usize);
+            *pic = Picture { width: w, height: h, data: vec![230; w * h * 4] };
+            let x = self.1 * 6 % (w - 200);
+            for y in 200..400 {
+                pic.data[(y * w + x) * 4..][..800].fill(60);
+            }
+            Ok(true)
+        }
+    }
+}
+
+pub mod input {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Injector;
+    impl Injector {
+        pub fn apply(&mut self, event: Up, _: Rect) {
+            RECEIVED.lock().unwrap().push(event);
+        }
+    }
+}
+
+pub mod keys {
+    use super::*;
+    pub fn attach(_: isize, _: Sender<Up>) {}
+    pub fn detach(_: isize) {}
+}
