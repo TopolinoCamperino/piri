@@ -4,7 +4,7 @@ fn main() {
         winresource::WindowsResource::new()
             .set_icon("assets/piri.ico")
             .set("ProductName", "PIRI")
-            .set("FileDescription", "PIRI - controllo dei propri PC tramite Tailscale")
+            .set("FileDescription", "PIRI")
             .compile()
             .expect("risorse Windows non valide");
     }
