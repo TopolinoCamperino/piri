@@ -136,6 +136,11 @@ pub mod service {
     pub fn state() -> State {
         State::Off
     }
+    pub fn healthy() {}
+    pub fn keep_updated(_: crate::host::Current) {}
+    pub fn replace_self(_: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     pub fn command(_: &str) -> Option<i32> {
         None
     }
@@ -148,5 +153,11 @@ pub mod notice {
     pub struct Notice;
     pub fn show(_: &str, _: impl Fn() + Send + 'static) -> std::io::Result<Notice> {
         Ok(Notice)
+    }
+}
+
+pub mod http {
+    pub fn get(_: &str, _: &str, _: &str, _: usize, _: impl Fn(f32)) -> Result<Vec<u8>, String> {
+        Err("disponibile solo in Windows".into())
     }
 }

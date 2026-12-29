@@ -19,6 +19,10 @@ export component MainWindow inherits Window {
     // 0 no, 1 attivo, 2 attivo con un'altra versione
     in property <int> always;
     in property <bool> busy;
+    // Versione disponibile, vuota se non ce n'è; 0 da avviare, 1 in corso, 2 non riuscito
+    in property <string> newer;
+    in property <int> updating;
+    callback update;
     callback set-always(bool);
     callback open(string, string, string);
 
@@ -113,6 +117,24 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+        if root.newer != "" && root.always == 0: HorizontalLayout {
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: Theme.ink;
+                font-size: 13px;
+                text: root.updating == 2 ? (Lang.en ? "Update failed" : "Aggiornamento non riuscito")
+                    : root.updating == 1 ? (Lang.en ? "Downloading… PIRI will reopen" : "Scaricamento… PIRI si riaprirà")
+                    : "PIRI " + root.newer + (Lang.en ? " is available" : " è disponibile");
+            }
+            if root.updating != 1: Action {
+                text: root.updating == 2 ? (Lang.en ? "Try again" : "Riprova") : (Lang.en ? "Update" : "Aggiorna");
+                strong: true;
+                clicked => { root.update(); }
             }
         }
         Rectangle { height: 1px; background: Theme.line; }

@@ -29,7 +29,25 @@ schermata di blocco e con le finestre UAC. Serve un amministratore, una volta so
 
 - In Tailscale attiva **Run unattended**, altrimenti prima dell'accesso la rete può mancare.
 - *Disattiva* toglie il servizio; da Impostazioni > App si disinstalla tutto.
-- Per aggiornare apri il nuovo `PIRI.exe` e premi *Aggiorna*.
+- Si aggiorna da solo (vedi sotto).
+
+## Aggiornamenti
+
+PIRI cerca una nuova release in questo repository all'avvio e poi ogni giorno. Dove è attivo
+*Sempre raggiungibile* si aggiorna da solo quando nessuno sta controllando il PC, e se la nuova
+versione non parte rimette la precedente. La versione portatile mostra il pulsante *Aggiorna*.
+
+Pubblicare una versione: aumenta `version` in `Cargo.toml`, poi Actions > Pubblica > Run workflow.
+Servono due segreti in Settings > Secrets and variables > Actions:
+
+- `PIRI_UPDATE_TOKEN`: token GitHub *fine-grained*, solo su questo repository, con il solo permesso
+  *Contents: Read-only*. Finisce dentro il programma: chi ha il file può estrarlo e leggere il codice,
+  ma non modificarlo. Prima della scadenza sostituiscilo e pubblica una nuova versione, altrimenti
+  i PC non ricevono più aggiornamenti e vanno aggiornati a mano.
+- `PIRI_SIGNING_KEY`: chiave privata Ed25519 che corrisponde a `src/firma.pub`. PIRI installa solo
+  ciò che è firmato con questa chiave. Se si perde, serve una nuova chiave e un'installazione a mano.
+
+Il programma compilato in locale, senza token, non cerca aggiornamenti.
 
 ## Chi può collegarsi
 

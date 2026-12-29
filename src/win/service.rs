@@ -1,14 +1,14 @@
 //! Accesso non presidiato: un servizio che parte con Windows e tiene vivo PIRI
 //! nella sessione davanti allo schermo, anche prima del login.
 
-use crate::journal::log;
+use crate::{host::Current, journal::log, update};
 use std::{
     fs, io,
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Mutex,
+        Once,
         atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst},
     },
     thread::sleep,
@@ -24,6 +24,13 @@ use windows::{
     },
     core::{Interface, PCWSTR, PWSTR, w},
 };
+
+/// La versione installata.
+const INSTALLED: &str = "versione.txt";
+/// Scritto dal nuovo processo quando è davvero in funzione.
+const ALIVE: &str = "attivo.txt";
+/// Una versione che non è partita e non va riprovata.
+const REFUSED: &str = "rifiutata.txt";
 
 const NAME: PCWSTR = w!("PIRI");
 const UNINSTALL: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PIRI";
@@ -87,22 +94,14 @@ pub fn state() -> State {
     if open(SERVICE_QUERY_STATUS).is_err() {
         return State::Off;
     }
-    // Il confronto completo si rifà solo se il file installato cambia.
-    static SEEN: Mutex<Option<(SystemTime, bool)>> = Mutex::new(None);
-    let same = || -> io::Result<bool> {
-        let (mine, theirs) = (std::env::current_exe()?, program());
-        let when = fs::metadata(&theirs)?.modified()?;
-        let mut seen = SEEN.lock().unwrap();
-        if let Some((t, same)) = *seen
-            && t == when
-        {
-            return Ok(same);
-        }
-        let same = mine == theirs || fs::read(mine)? == fs::read(theirs)?;
-        *seen = Some((when, same));
-        Ok(same)
-    };
-    if same().unwrap_or(false) { State::On } else { State::Outdated }
+    // Il servizio si aggiorna da solo: una copia portatile più vecchia non deve sostituirlo.
+    let installed = fs::read_to_string(folder().join(INSTALLED)).unwrap_or_default();
+    let current = numbered(&installed);
+    if current && !update::newer(update::VERSION, &installed) { State::On } else { State::Outdated }
+}
+
+fn numbered(version: &str) -> bool {
+    update::newer(version, "0.0.0")
 }
 
 /// Rilancia questo programma come amministratore (Windows chiede conferma) e ne attende la fine.
@@ -142,11 +141,16 @@ pub fn command(argument: &str) -> Option<i32> {
     };
     Some(match argument {
         "--service" => done(dispatch()),
-        "--install" => done(install()),
+        "--install" => done(install().map(drop)),
+        "--update" => done(replace_installed()),
         "--detach" => done(detach()),
         "--uninstall" => done(uninstall()),
         "--agent" => {
             AGENT.store(true, SeqCst);
+            return None;
+        }
+        "--updated" => {
+            forget_previous();
             return None;
         }
         _ => return None,
@@ -156,28 +160,35 @@ pub fn command(argument: &str) -> Option<i32> {
 // ---- Installazione -------------------------------------------------------------------------
 
 fn tool(name: &str, args: &[&str]) -> io::Result<()> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let status = Command::new(Path::new(&root).join("System32").join(name))
         .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW.0)
         .status()?;
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("{name}: {status}"))) }
 }
 
-fn install() -> io::Result<()> {
+/// Restituisce la copia della versione precedente, se c'era.
+fn install() -> io::Result<Option<PathBuf>> {
     let (mine, dest) = (std::env::current_exe()?, program());
     stop();
     fs::create_dir_all(folder())?;
+    let mut previous = None;
     if mine != dest {
         remove_old();
         if dest.exists() {
-            // Un programma aperto non si può sovrascrivere, ma si può rinominare.
-            let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            fs::rename(&dest, folder().join(format!("PIRI.old{secs}")))?;
+            previous = Some(set_aside(&dest)?);
         }
-        fs::copy(&mine, &dest)?;
+        if let Err(e) = fs::copy(&mine, &dest) {
+            if let Some(p) = &previous {
+                let _ = fs::remove_file(&dest);
+                fs::rename(p, &dest)?;
+                let _ = start();
+            }
+            return Err(e);
+        }
     }
+    fs::write(folder().join(INSTALLED), update::VERSION)?;
     let line = wide(format!("\"{}\" --service", dest.display()));
     let service = register(PCWSTR(line.as_ptr()))?;
 
@@ -202,10 +213,146 @@ fn install() -> io::Result<()> {
     if let Err(e) = shortcut(&dest) {
         log(&format!("collegamento non creato: {e}"));
     }
-    // SAFETY: servizio aperto con tutti i permessi.
-    unsafe { StartServiceW(service.0, None)? };
-    log("accesso sempre attivo: installato");
+    drop(service);
+    start()?;
+    log(&format!("accesso sempre attivo: installato {}", update::VERSION));
+    Ok(previous)
+}
+
+/// Un programma aperto non si può sovrascrivere, ma si può rinominare.
+fn set_aside(dest: &Path) -> io::Result<PathBuf> {
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let old = folder().join(format!("PIRI.old{stamp}"));
+    fs::rename(dest, &old)?;
+    Ok(old)
+}
+
+fn start() -> io::Result<()> {
+    let s = open(SERVICE_START)?;
+    // SAFETY: servizio aperto con il permesso di avvio.
+    unsafe { StartServiceW(s.0, None)? };
     Ok(())
+}
+
+// ---- Aggiornamenti -------------------------------------------------------------------------
+
+/// Chiamato a ogni giro d'ascolto: la prima volta segnala che questa versione funziona.
+pub fn healthy() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = fs::write(folder().join(ALIVE), update::VERSION);
+    });
+}
+
+/// Nel servizio: controlla ogni giorno e aggiorna quando nessuno sta controllando il PC.
+pub fn keep_updated(current: Current) {
+    if !update::enabled() {
+        return;
+    }
+    let minutes = |m: u64| sleep(Duration::from_secs(m * 60));
+    if !cfg!(feature = "dev") {
+        minutes(2);
+    }
+    let mut last_error = String::new();
+    loop {
+        match get_ready() {
+            Ok(None) => minutes(24 * 60),
+            Ok(Some((version, program))) => {
+                while !current.reserve() {
+                    minutes(1);
+                }
+                log(&format!("aggiornamento a {version}"));
+                if let Err(e) = run_apart(&program) {
+                    log(&format!("aggiornamento non avviato: {e}"));
+                }
+                // Di norma questo processo viene chiuso prima; altrimenti si riprova domani.
+                minutes(5);
+                current.release();
+                minutes(24 * 60);
+            }
+            Err(e) => {
+                if e != last_error {
+                    log(&format!("controllo aggiornamenti: {e}"));
+                    last_error = e;
+                }
+                minutes(60);
+            }
+        }
+    }
+}
+
+fn get_ready() -> Result<Option<(String, PathBuf)>, String> {
+    let Some(found) = update::check()? else { return Ok(None) };
+    if fs::read_to_string(folder().join(REFUSED)).is_ok_and(|v| v == found.version) {
+        return Ok(None);
+    }
+    let program = update::download(&found, |_| {})?;
+    // Dentro Program Files: solo gli amministratori possono toccarlo dopo la verifica.
+    let place = folder().join("aggiornamento");
+    let file = place.join("PIRI.exe");
+    fs::create_dir_all(&place).and_then(|_| fs::write(&file, program)).map_err(|e| e.to_string())?;
+    Ok(Some((found.version, file)))
+}
+
+/// Fuori dal gruppo di processi del servizio, che sta per essere fermato.
+fn run_apart(program: &Path) -> io::Result<()> {
+    Command::new(program)
+        .arg("--update")
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB.0 | CREATE_NO_WINDOW.0)
+        .spawn()
+        .map(drop)
+}
+
+/// Eseguito dalla nuova versione. Se non entra in funzione, rimette la precedente.
+fn replace_installed() -> io::Result<()> {
+    AGENT.store(true, SeqCst); // stesso registro del servizio
+    let _ = fs::remove_file(folder().join(ALIVE));
+    let before = fs::read_to_string(folder().join(INSTALLED)).unwrap_or_default();
+    let previous = install()?;
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
+        if fs::read_to_string(folder().join(ALIVE)).is_ok_and(|v| v == update::VERSION) {
+            log(&format!("aggiornato a {}", update::VERSION));
+            return Ok(());
+        }
+        sleep(Duration::from_millis(500));
+    }
+    let Some(previous) = previous else { return Err(io::Error::other("la nuova versione non parte")) };
+    log(&format!("la versione {} non parte: ripristino {before}", update::VERSION));
+    stop();
+    let _ = fs::write(folder().join(REFUSED), update::VERSION);
+    set_aside(&program())?;
+    fs::rename(previous, program())?;
+    fs::write(folder().join(INSTALLED), before)?;
+    start()
+}
+
+/// Versione portatile: prende il posto del proprio file, si riapre e termina.
+pub fn replace_self(program: &[u8]) -> io::Result<()> {
+    let mine = std::env::current_exe()?;
+    let (new, old) = (mine.with_extension("nuovo"), mine.with_extension("vecchio"));
+    fs::write(&new, program)?;
+    let _ = fs::remove_file(&old);
+    fs::rename(&mine, &old)?;
+    if let Err(e) = fs::rename(&new, &mine).and_then(|_| Command::new(&mine).arg("--updated").spawn()) {
+        let _ = fs::remove_file(&mine);
+        fs::rename(&old, &mine)?;
+        return Err(e);
+    }
+    std::process::exit(0);
+}
+
+/// Dopo la riapertura: elimina la versione precedente appena si libera.
+fn forget_previous() {
+    std::thread::spawn(|| {
+        let Ok(old) = std::env::current_exe().map(|e| e.with_extension("vecchio")) else { return };
+        for _ in 0..20 {
+            if fs::remove_file(&old).is_ok() {
+                return;
+            }
+            sleep(Duration::from_millis(500));
+        }
+    });
 }
 
 fn register(line: PCWSTR) -> io::Result<Handle> {
@@ -283,7 +430,10 @@ fn uninstall() -> io::Result<()> {
         let _ = fs::remove_file(p);
     }
     remove_old();
-    let _ = fs::remove_file(folder().join("accessi.log"));
+    for f in ["accessi.log", INSTALLED, ALIVE, REFUSED] {
+        let _ = fs::remove_file(folder().join(f));
+    }
+    let _ = fs::remove_dir_all(folder().join("aggiornamento"));
     // Il programma in uso (questo) sparisce al prossimo riavvio, insieme alla cartella.
     for p in [program(), folder()] {
         if (if p.is_dir() { fs::remove_dir(&p) } else { fs::remove_file(&p) }).is_err() {
@@ -428,7 +578,8 @@ fn launch(session: u32) -> io::Result<Child> {
     unsafe {
         let job = CreateJobObjectW(None, None)?;
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,

@@ -1,6 +1,6 @@
 [package]
 name = "piri"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "PIRI: schermo, mouse e tastiera dei propri PC Windows, attraverso Tailscale"
 publish = false
@@ -11,6 +11,7 @@ publish = false
 dev = []
 
 [dependencies]
+ed25519-dalek = "3"
 openh264 = "0.9.10"
 openh264-sys2 = "0.9.10"
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +29,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

@@ -9,6 +9,7 @@ mod pace;
 mod protocol;
 mod tailnet;
 mod transfer;
+mod update;
 
 #[cfg(not(windows))]
 #[path = "other.rs"]
@@ -29,7 +30,7 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst},
+    sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering::SeqCst},
     time::Duration,
 };
 
@@ -63,7 +64,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     if sys::service::is_agent() {
         // Il servizio non ha interfaccia: solo l'ascolto e l'avviso.
-        host::run(true, host::Current::default(), |_| {});
+        let current = host::Current::default();
+        let c = current.clone();
+        std::thread::spawn(move || sys::service::keep_updated(c));
+        host::run(true, current, |_| sys::service::healthy());
         return Ok(());
     }
     let main = MainWindow::new()?;
@@ -88,6 +92,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     APP.with_borrow_mut(|a| a.main = Some(main.clone_strong()));
+    offer_updates(&main);
     std::thread::spawn(|| {
         host::run(false, host::Current::default(), |e| {
             let _ = slint::invoke_from_event_loop(move || on_host(e));
@@ -96,6 +101,42 @@ fn main() -> Result<(), slint::PlatformError> {
     main.show()?;
     // Termina quando sono chiuse tutte le finestre.
     slint::run_event_loop()
+}
+
+/// Per la versione portatile: segnala le nuove versioni e le installa su richiesta.
+/// Con il servizio attivo ci pensa lui.
+fn offer_updates(main: &MainWindow) {
+    if !update::enabled() {
+        return;
+    }
+    let found: Arc<Mutex<Option<update::Update>>> = Arc::default();
+    let (weak, slot) = (main.as_weak(), found.clone());
+    std::thread::spawn(move || {
+        loop {
+            let result = update::check();
+            let wait = if result.is_ok() { 24 } else { 1 };
+            if let Ok(Some(u)) = result {
+                let version = u.version.clone();
+                *slot.lock().unwrap() = Some(u);
+                let _ = weak.upgrade_in_event_loop(move |m| m.set_newer(version.into()));
+            }
+            std::thread::sleep(Duration::from_secs(wait * 3600));
+        }
+    });
+    let weak = main.as_weak();
+    main.on_update(move || {
+        let (Some(u), Some(m)) = (found.lock().unwrap().clone(), weak.upgrade()) else { return };
+        m.set_updating(1);
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let done = update::download(&u, |_| {})
+                .and_then(|p| sys::service::replace_self(&p).map_err(|e| e.to_string()));
+            if let Err(e) = done {
+                journal::log(&format!("aggiornamento a {} non riuscito: {e}", u.version));
+                let _ = weak.upgrade_in_event_loop(|m| m.set_updating(2));
+            }
+        });
+    });
 }
 
 fn on_host(event: host::Event) {

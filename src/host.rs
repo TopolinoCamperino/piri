@@ -37,7 +37,7 @@ pub enum Event {
 pub struct Current(Arc<Mutex<Option<Active>>>);
 
 struct Active {
-    stream: TcpStream,
+    stream: Option<TcpStream>,
     stop: Stop,
     /// Il dispositivo che controlla: l'unico che può anche scambiare file.
     device: String,
@@ -50,8 +50,26 @@ impl Current {
     pub fn interrupt(&self) {
         if let Some(a) = &*self.0.lock().unwrap() {
             a.stop.store(true, SeqCst);
-            let _ = a.stream.shutdown(Shutdown::Both);
+            if let Some(s) = &a.stream {
+                let _ = s.shutdown(Shutdown::Both);
+            }
         }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Occupa il posto per un aggiornamento, se nessuno sta controllando il PC.
+    pub fn reserve(&self) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(Active { stream: None, stop: Stop::default(), device: String::new() });
+        true
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn release(&self) {
+        self.0.lock().unwrap().take();
     }
 
     fn take_place(&self, s: &TcpStream, device: &str) -> Option<Stop> {
@@ -60,7 +78,7 @@ impl Current {
             return None;
         }
         let stop = Stop::default();
-        *slot = Some(Active { stream: s.try_clone().ok()?, stop: stop.clone(), device: device.into() });
+        *slot = Some(Active { stream: Some(s.try_clone().ok()?), stop: stop.clone(), device: device.into() });
         Some(stop)
     }
 
