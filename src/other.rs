@@ -154,13 +154,6 @@ pub mod service {
     }
 }
 
-pub mod notice {
-    pub struct Notice;
-    pub fn show(_: &str, _: impl Fn() + Send + 'static) -> std::io::Result<Notice> {
-        Ok(Notice)
-    }
-}
-
 pub mod http {
     pub fn get(_: &str, _: &str, _: usize, _: impl Fn(f32)) -> Result<Vec<u8>, String> {
         Err("disponibile solo in Windows".into())

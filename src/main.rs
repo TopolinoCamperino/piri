@@ -63,7 +63,7 @@ fn main() -> Result<(), slint::PlatformError> {
         std::process::exit(code);
     }
     if sys::service::is_agent() {
-        // Il servizio non ha interfaccia: solo l'ascolto e l'avviso.
+        // Il servizio non ha interfaccia: solo l'ascolto.
         let current = host::Current::default();
         let c = current.clone();
         std::thread::spawn(move || sys::service::keep_updated(c));

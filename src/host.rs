@@ -6,7 +6,7 @@ use crate::{
     pace::{Pace, START_BPS},
     clip::{self, Content},
     protocol::{Answer, CLIP_PULL, CLIP_PUSH, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
-    sys::{Cursors, Rect, capture::Screen, clipboard, desktop, input::Injector, notice, screens, service, user},
+    sys::{Cursors, Rect, capture::Screen, clipboard, desktop, input::Injector, screens, service, user},
     tailnet::{self, Network, Problem},
     transfer,
 };
@@ -32,12 +32,11 @@ pub enum Event {
     Service(service::State),
 }
 
-/// La sessione in corso, che chi è davanti al PC può interrompere.
+/// La sessione in corso.
 #[derive(Clone, Default)]
 pub struct Current(Arc<Mutex<Option<Active>>>, Arc<AtomicU64>);
 
 struct Active {
-    stream: Option<TcpStream>,
     stop: Stop,
     /// Il dispositivo che controlla: l'unico che può anche scambiare file.
     device: String,
@@ -47,15 +46,6 @@ struct Active {
 type Stop = Arc<AtomicBool>;
 
 impl Current {
-    pub fn interrupt(&self) {
-        if let Some(a) = &*self.0.lock().unwrap() {
-            a.stop.store(true, SeqCst);
-            if let Some(s) = &a.stream {
-                let _ = s.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
     #[cfg_attr(not(windows), allow(dead_code))]
     /// Occupa il posto per un aggiornamento, se nessuno sta controllando il PC.
     pub fn reserve(&self) -> bool {
@@ -63,7 +53,7 @@ impl Current {
         if slot.is_some() {
             return false;
         }
-        *slot = Some(Active { stream: None, stop: Stop::default(), device: String::new() });
+        *slot = Some(Active { stop: Stop::default(), device: String::new() });
         true
     }
 
@@ -72,13 +62,13 @@ impl Current {
         self.0.lock().unwrap().take();
     }
 
-    fn take_place(&self, s: &TcpStream, device: &str) -> Option<Stop> {
+    fn take_place(&self, device: &str) -> Option<Stop> {
         let mut slot = self.0.lock().unwrap();
         if slot.is_some() {
             return None;
         }
         let stop = Stop::default();
-        *slot = Some(Active { stream: Some(s.try_clone().ok()?), stop: stop.clone(), device: device.into() });
+        *slot = Some(Active { stop: stop.clone(), device: device.into() });
         Some(stop)
     }
 
@@ -150,7 +140,7 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
         return;
     }
     if purpose[0] != SESSION {
-        // Solo chi sta già controllando questo PC, quindi con l'avviso visibile.
+        // Solo chi sta già controllando questo PC.
         let Some(stop) = current.session_of(&caller.id) else {
             let _ = Down::Answer(Answer::Refused).write(&mut stream);
             return;
@@ -166,20 +156,16 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
         }
         return;
     }
-    let Some(stop) = current.take_place(&stream, &caller.id) else {
+    let Some(stop) = current.take_place(&caller.id) else {
         let _ = Down::Answer(Answer::Busy).write(&mut stream);
         return;
     };
     log(&format!("inizio sessione da {} ({})", caller.name, caller.ip));
     let name = caller.name;
-    let button = current.clone();
-    // Senza avviso a schermo la sessione non comincia nemmeno.
-    let end = notice::show(&name, move || button.interrupt())
-        .map_err(|e| format!("avviso non mostrabile: {e}"))
-        .and_then(|_visible| serve(stream, stop.clone(), &current.1));
+    let end = serve(stream, stop.clone(), &current.1);
     current.0.lock().unwrap().take();
-    let interrupted = stop.swap(true, SeqCst); // ferma anche i file in viaggio
-    let why = if interrupted { "interrotta da questo PC".into() } else { end.err().unwrap_or("chiusa".into()) };
+    stop.store(true, SeqCst); // ferma anche i file in viaggio
+    let why = end.err().unwrap_or("chiusa".into());
     log(&format!("fine sessione da {name}: {why}"));
 }
 
@@ -477,24 +463,11 @@ mod tests {
     }
 
     #[test]
-    fn interrupting_closes_quickly_and_ignores_later_events() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (s, _) = listener.accept().unwrap();
+    fn one_session_at_a_time() {
         let current = Current::default();
-        let stop = current.take_place(&s, "a").unwrap();
-        assert!(current.take_place(&s, "b").is_none(), "una sessione alla volta");
+        assert!(current.take_place("a").is_some());
+        assert!(current.take_place("b").is_none());
         assert!(current.session_of("a").is_some() && current.session_of("b").is_none());
-        let server = thread::spawn(move || serve(s, stop, &AtomicU64::new(0)));
-        for _ in 0..5 {
-            Down::read(&mut c).unwrap();
-        }
-        let t = Instant::now();
-        current.interrupt();
-        let _ = Up::Wheel { x: 77, y: 77 }.write(&mut c);
-        let _ = server.join().unwrap();
-        assert!(t.elapsed() < Duration::from_millis(700), "{:?}", t.elapsed());
-        assert!(!crate::sys::RECEIVED.lock().unwrap().contains(&Up::Wheel { x: 77, y: 77 }));
     }
 
     #[test]

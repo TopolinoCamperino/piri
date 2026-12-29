@@ -55,9 +55,8 @@ rimuovilo dalla console di Tailscale.
 
 - PIRI ascolta solo sull'indirizzo Tailscale (porta TCP 47110), mai sulla rete locale o su Internet.
 - La cifratura è quella di Tailscale (WireGuard), da un capo all'altro.
-- Durante una sessione il PC controllato mostra un avviso con il pulsante Interrompi. Se non può
-  mostrarlo, la sessione non comincia. Sulla schermata di blocco e sulle finestre UAC, che stanno
-  su un desktop separato, l'avviso non si vede.
+- Sul PC controllato non compare nessun avviso: chi lo sta usando non sa che qualcuno è
+  collegato e non può interrompere la sessione.
 - Solo chi sta controllando il PC può scambiare file, con i permessi di chi vi ha fatto l'accesso.
 - Gli accessi sono annotati in `%APPDATA%\PIRI\accessi.log`, o in
   `C:\Program Files\PIRI\accessi.log` quando è attivo il servizio.
