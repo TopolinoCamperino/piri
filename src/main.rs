@@ -7,7 +7,6 @@ mod host;
 mod journal;
 mod pace;
 mod protocol;
-mod tail;
 mod tailnet;
 mod transfer;
 mod update;
@@ -107,9 +106,6 @@ fn main() -> Result<(), slint::PlatformError> {
 /// Per la versione portatile: segnala le nuove versioni e le installa su richiesta.
 /// Con il servizio attivo ci pensa lui.
 fn offer_updates(main: &MainWindow) {
-    if !update::enabled() {
-        return;
-    }
     let found: Arc<Mutex<Option<update::Update>>> = Arc::default();
     let (weak, slot) = (main.as_weak(), found.clone());
     std::thread::spawn(move || {

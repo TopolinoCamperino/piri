@@ -1,16 +1,11 @@
-//! Aggiornamenti dalle release del repository privato.
+//! Aggiornamenti dalle release pubbliche, senza chiavi di accesso.
 //!
-//! La chiave di accesso (sola lettura) serve a scaricare, non a fidarsi: si installa soltanto
+//! Finché il repository è privato non si trova nulla e si riprova più tardi. Si installa soltanto
 //! un programma firmato con la chiave di PIRI, e la firma comprende il numero di versione.
 
-use crate::{sys::http, tail};
+use crate::sys::http;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    sync::OnceLock,
-};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://api.github.com/repos/TopolinoCamperino/piri/releases/latest";
@@ -36,26 +31,6 @@ struct Release {
 struct Asset {
     name: String,
     url: String,
-}
-
-/// Presente solo nei programmi passati da `pubblica`, che la aggiunge in coda al file.
-fn token() -> Option<&'static str> {
-    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
-    TOKEN
-        .get_or_init(|| {
-            let mut file = File::open(std::env::current_exe().ok()?).ok()?;
-            let from = file.metadata().ok()?.len().saturating_sub(1024);
-            file.seek(SeekFrom::Start(from)).ok()?;
-            let mut end = Vec::new();
-            file.read_to_end(&mut end).ok()?;
-            tail::read(&end).map(str::to_owned)
-        })
-        .as_deref()
-        .or(cfg!(feature = "dev").then_some("prova"))
-}
-
-pub fn enabled() -> bool {
-    token().is_some()
 }
 
 fn numbers(version: &str) -> Option<[u32; 3]> {
@@ -85,20 +60,18 @@ fn choose(json: &[u8], current: &str) -> Result<Option<Update>, String> {
 
 /// La versione più recente, se è successiva a questa.
 pub fn check() -> Result<Option<Update>, String> {
-    let token = token().ok_or("aggiornamenti non configurati")?;
     #[cfg(feature = "dev")]
     let address = std::env::var("PIRI_UPDATE_URL").unwrap_or(LATEST.into());
     #[cfg(not(feature = "dev"))]
     let address = LATEST;
-    choose(&http::get(&address, token, "application/vnd.github+json", 4 << 20, |_| {})?, VERSION)
+    choose(&http::get(&address, "application/vnd.github+json", 4 << 20, |_| {})?, VERSION)
 }
 
 /// Scarica il programma e lo restituisce solo se la firma è valida.
 pub fn download(update: &Update, progress: impl Fn(f32)) -> Result<Vec<u8>, String> {
-    let token = token().ok_or("aggiornamenti non configurati")?;
     let raw = "application/octet-stream";
-    let signature = http::get(&update.signature, token, raw, 1024, |_| {})?;
-    let program = http::get(&update.program, token, raw, MAX_PROGRAM, progress)?;
+    let signature = http::get(&update.signature, raw, 1024, |_| {})?;
+    let program = http::get(&update.program, raw, MAX_PROGRAM, progress)?;
     verify(&key(), &update.version, &program, &signature)?;
     Ok(program)
 }
@@ -111,9 +84,15 @@ fn key() -> [u8; 32] {
     *include_bytes!("firma.pub")
 }
 
+/// Il testo firmato è "PIRI-update", la versione e il programma, separati da uno zero:
+/// una vecchia versione non può essere ripresentata con un numero nuovo.
 fn verify(key: &[u8; 32], version: &str, program: &[u8], signature: &[u8]) -> Result<(), String> {
     let bad = |_| "firma dell'aggiornamento non valida".to_owned();
-    let message = tail::message(version, program);
+    let mut message = Vec::with_capacity(program.len() + 32);
+    message.extend_from_slice(b"PIRI-update\0");
+    message.extend_from_slice(version.as_bytes());
+    message.push(0);
+    message.extend_from_slice(program);
     VerifyingKey::from_bytes(key)
         .map_err(bad)?
         .verify_strict(&message, &Signature::from_slice(signature).map_err(bad)?)

@@ -1,0 +1,65 @@
+# Compila, firma e pubblica la versione scritta in Cargo.toml.
+# Si avvia solo a mano: scheda Actions > Pubblica > Run workflow.
+name: Pubblica
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+concurrency: pubblica
+
+jobs:
+  pubblica:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Controlla
+        env:
+          KEY: ${{ secrets.PIRI_SIGNING_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::Manca il segreto PIRI_SIGNING_KEY"; exit 1; }
+          # La chiave deve essere quella che i PC si aspettano.
+          printf '%s\n' "$KEY" | openssl pkey -pubout -outform DER | tail -c 32 | cmp - src/firma.pub \
+            || { echo "::error::PIRI_SIGNING_KEY non corrisponde a src/firma.pub"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::error::La versione $version è già pubblicata: aumentala in Cargo.toml"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Strumenti
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q g++-mingw-w64-x86-64-win32 nasm libfontconfig-dev
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
+
+      - name: Verifica
+        run: cargo test --locked
+
+      - name: Compila
+        run: cargo build --locked --release --target x86_64-pc-windows-gnu
+
+      - name: Firma
+        env:
+          KEY: ${{ secrets.PIRI_SIGNING_KEY }}
+        run: |
+          umask 077
+          mkdir pronto
+          cp target/x86_64-pc-windows-gnu/release/piri.exe pronto/PIRI.exe
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/firma.pem"
+          { printf 'PIRI-update\0%s\0' "$VERSION"; cat pronto/PIRI.exe; } > "$RUNNER_TEMP/messaggio"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/firma.pem" -in "$RUNNER_TEMP/messaggio" -out pronto/PIRI.exe.sig
+          rm "$RUNNER_TEMP/firma.pem"
+          (cd pronto && zip -9 -q "PIRI-$VERSION.zip" PIRI.exe)
+
+      - name: Pubblica
+        run: gh release create "v$VERSION" pronto/* --target "$GITHUB_SHA" --title "PIRI $VERSION" --generate-notes

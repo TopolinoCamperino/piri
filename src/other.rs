@@ -157,7 +157,7 @@ pub mod notice {
 }
 
 pub mod http {
-    pub fn get(_: &str, _: &str, _: &str, _: usize, _: impl Fn(f32)) -> Result<Vec<u8>, String> {
+    pub fn get(_: &str, _: &str, _: usize, _: impl Fn(f32)) -> Result<Vec<u8>, String> {
         Err("disponibile solo in Windows".into())
     }
 }

@@ -246,9 +246,6 @@ pub fn healthy() {
 
 /// Nel servizio: controlla ogni giorno e aggiorna quando nessuno sta controllando il PC.
 pub fn keep_updated(current: Current) {
-    if !update::enabled() {
-        return;
-    }
     let minutes = |m: u64| sleep(Duration::from_secs(m * 60));
     if !cfg!(feature = "dev") {
         minutes(2);
