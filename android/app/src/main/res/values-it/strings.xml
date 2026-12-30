@@ -37,7 +37,7 @@
     <string name="gestures">Gesti</string>
     <string name="get">Prendi</string>
     <string name="guide_direct">Tocco: clic dove tocchi\nDue tocchi: doppio clic\nTieni premuto: clic destro\nTieni premuto e muovi: trascina\nUn dito: scorre\nDue dita: ingrandisci e riduci, o spostati quando è ingrandito\nTocco con tre dita: clic centrale\nTre dita verso l\'alto: tastiera</string>
-    <string name="guide_touchpad">Un dito: muove il puntatore, ovunque tocchi\nTocco: clic\nDue tocchi: doppio clic\nTocco con due dita, o tieni premuto: clic destro\nTieni premuto e muovi: trascina\nDue dita: scorre\nPizzica: ingrandisci e riduci\nTocco con tre dita: clic centrale\nTre dita verso l\'alto: tastiera\n\nPer fare clic toccando direttamente lo schermo del PC, attiva Tocco diretto dal pulsante tondo.</string>
+    <string name="guide_touchpad">Un dito: muove il puntatore, ovunque tocchi\nTocco: clic\nDue tocchi: doppio clic\nTocco con due dita, o tieni premuto: clic destro\nTieni premuto e muovi: trascina\nDue dita: scorre\nPizzica: ingrandisci e riduci\nTocco con tre dita: clic centrale\nTre dita verso l\'alto: tastiera\n\nPer fare clic toccando direttamente lo schermo del PC, attiva Tocco diretto dal pulsante con le tre linee.</string>
     <string name="install">Installa Tailscale</string>
     <string name="key_delete">Canc</string>
     <string name="key_end">Fine</string>

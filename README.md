@@ -45,9 +45,10 @@ L'app controlla i PC dal telefono; il telefono non si può controllare. Serve An
 | Tocco con tre dita | clic centrale | clic centrale |
 | Tre dita in su o in giù | apre o chiude la tastiera | uguale |
 
-Il pulsante tondo apre i comandi; si sposta trascinandolo. Sopra la tastiera ci sono i tasti che il
-telefono non ha: Ctrl, Alt, Maiusc e Win valgono per il tasto successivo, e con due tocchi restano
-premuti. Tastiere e mouse collegati al telefono funzionano come su un PC.
+I due pulsanti tondi aprono i comandi e la tastiera; si spostano insieme, trascinandoli. Sopra la
+tastiera ci sono i tasti che il telefono non ha: Ctrl, Alt, Maiusc e Win valgono per il tasto
+successivo, e con due tocchi restano premuti. Tastiere e mouse collegati al telefono funzionano come
+su un PC.
 
 - **File.** *Invia file*, oppure *Condividi* > PIRI da un'altra app. I file ricevuti vanno in Download.
 - **Appunti.** Come tra PC, ma Android fa leggere ciò che copi solo quando PIRI è in primo piano.

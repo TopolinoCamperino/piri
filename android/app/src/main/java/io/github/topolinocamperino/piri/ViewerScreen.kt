@@ -24,7 +24,8 @@ import kotlin.math.roundToInt
 class ViewerScreen(private val activity: MainActivity, val session: Session) : FrameLayout(activity), Session.Listener {
     private val remote = RemoteView(activity, session, ::keyboard)
     private val keys = KeyBar(activity, remote.hands) { remote.resetTyping() }
-    private val handle = activity.icon(R.drawable.ic_menu, R.color.white)
+    private val typeButton = activity.icon(R.drawable.ic_keyboard, R.color.white)
+    private val handle = LinearLayout(activity)
     private val panel = FrameLayout(activity)
     private val message = LinearLayout(activity)
     private val card = LinearLayout(activity)
@@ -81,61 +82,84 @@ class ViewerScreen(private val activity: MainActivity, val session: Session) : F
     /** Spazio occupato da tastiera, tacche e barre di sistema. */
     fun insets(keyboard: Int, around: Insets) {
         typing = keyboard > 0
+        typeButton.background = context.box(if (typing) R.color.accent else R.color.night_handle, 24, touch = true)
         safe = around
         setPadding(0, 0, 0, keyboard)
         keys.setPadding(context.dp(4) + around.left, context.dp(4), around.right, context.dp(4))
         bar()
     }
 
-    // Pulsante mobile
+    // Pulsanti mobili: comandi e, subito sotto, tastiera
 
-    @SuppressLint("ClickableViewAccessibility")
+    private var atLeft = false
+    private var level = 0.5f
+    private var moving = false
+
     private fun prepareHandle() {
-        handle.background = context.box(R.color.night_handle, 24, touch = true)
-        handle.setPadding(context.dp(11), context.dp(11), context.dp(11), context.dp(11))
-        handle.contentDescription = context.getString(R.string.controls)
+        handle.orientation = LinearLayout.VERTICAL
         handle.alpha = 0.65f
-        handle.setOnClickListener { openPanel() }
+        val size = context.dp(46)
+        handle.addView(floating(context.icon(R.drawable.ic_menu, R.color.white), R.string.controls, ::openPanel), size, size)
+        handle.addView(floating(typeButton, R.string.keyboard) { keyboard(!typing) }.sized(size, size, top = context.dp(8)))
+        addView(handle, LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.LEFT))
+    }
+
+    /** Si tocca, oppure si trascina insieme all'altro. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun floating(button: View, name: Int, click: () -> Unit): View {
+        button.background = context.box(R.color.night_handle, 24, touch = true)
+        button.setPadding(context.dp(11), context.dp(11), context.dp(11), context.dp(11))
+        button.contentDescription = context.getString(name)
+        button.accessibilityDelegate = AsButton
+        button.setOnClickListener { click() }
         val slop = ViewConfiguration.get(context).scaledTouchSlop
         var (x, y) = 0f to 0f
-        var moving = false
-        handle.setOnTouchListener { v, e ->
+        button.setOnTouchListener { v, e ->
+            val dragged = moving
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    x = e.rawX - v.translationX
-                    y = e.rawY - v.translationY
-                    moving = false
+                    x = e.rawX - handle.translationX
+                    y = e.rawY - handle.translationY
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val (tx, ty) = e.rawX - x to e.rawY - y
-                    if (moving || hypot(tx - v.translationX, ty - v.translationY) > slop) {
+                    if (moving || hypot(tx - handle.translationX, ty - handle.translationY) > slop) {
                         moving = true
                         v.isPressed = false
-                        v.translationX = tx
-                        v.translationY = ty
+                        handle.animate().cancel()
+                        handle.translationX = tx
+                        handle.translationY = ty
                     }
                 }
-                MotionEvent.ACTION_UP -> if (moving) settle()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (moving) {
+                    moving = false
+                    atLeft = handle.translationX + handle.width / 2 < width / 2
+                    level = (handle.translationY + handle.height / 2) / height
+                    settle()
+                }
             }
-            moving
+            dragged || moving
         }
-        addView(handle, LayoutParams(context.dp(46), context.dp(46), Gravity.END or Gravity.CENTER_VERTICAL))
+        return button
     }
 
-    /** Lasciato, il pulsante va al bordo più vicino: lì copre meno. */
+    /**
+     * Lasciati, i pulsanti vanno al bordo più vicino: lì coprono meno. La tastiera li spinge in su,
+     * e chiudendola tornano dov'erano.
+     */
     private fun settle() {
-        if (handle.width == 0) return
+        if (handle.width == 0 || moving) return
         val gap = context.dp(8).toFloat()
-        val center = handle.left + handle.translationX + handle.width / 2
-        val x = if (center < width / 2) safe.left + gap else width - safe.right - gap - handle.width
-        val low = (height - paddingBottom - handle.height - gap).coerceAtLeast(gap)
-        val y = (handle.top + handle.translationY).coerceIn((safe.top + gap).coerceAtMost(low), low)
-        handle.animate().translationX(x - handle.left).translationY(y - handle.top).setDuration(150).start()
+        val x = if (atLeft) safe.left + gap else width - safe.right - gap - handle.width
+        val bar = if (keys.visibility == View.VISIBLE) keys.height else 0
+        val low = (height - paddingBottom - bar - handle.height - gap).coerceAtLeast(gap)
+        val y = (level * height - handle.height / 2).coerceIn((safe.top + gap).coerceAtMost(low), low)
+        handle.animate().translationX(x).translationY(y).setDuration(150).start()
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        if (changed) post(::settle)
+        post(::settle)
     }
 
     // Comandi

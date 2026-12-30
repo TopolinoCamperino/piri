@@ -37,7 +37,7 @@
     <string name="gestures">Gestures</string>
     <string name="get">Get</string>
     <string name="guide_direct">Tap: click where you touch\nTwo taps: double click\nHold: right click\nHold, then move: drag\nOne finger: scroll\nTwo fingers: zoom in and out, or move around when zoomed\nThree-finger tap: middle click\nThree fingers up: keyboard</string>
-    <string name="guide_touchpad">One finger: moves the pointer, wherever you touch\nTap: click\nTwo taps: double click\nTwo-finger tap, or hold: right click\nHold, then move: drag\nTwo fingers: scroll\nPinch: zoom in and out\nThree-finger tap: middle click\nThree fingers up: keyboard\n\nTo click by touching the PC screen directly, turn on Direct touch in the round button.</string>
+    <string name="guide_touchpad">One finger: moves the pointer, wherever you touch\nTap: click\nTwo taps: double click\nTwo-finger tap, or hold: right click\nHold, then move: drag\nTwo fingers: scroll\nPinch: zoom in and out\nThree-finger tap: middle click\nThree fingers up: keyboard\n\nTo click by touching the PC screen directly, turn on Direct touch from the button with three lines.</string>
     <string name="install">Install Tailscale</string>
     <string name="key_delete">Del</string>
     <string name="key_end">End</string>
