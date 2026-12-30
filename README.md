@@ -79,8 +79,8 @@ Serve il segreto `PIRI_SIGNING_KEY` (Settings > Secrets and variables > Actions)
 Ed25519 che corrisponde a `src/firma.pub`. PIRI installa solo ciò che è firmato con questa chiave.
 Se si perde, servono una nuova chiave e un'installazione a mano.
 
-L'app Android segnala le stesse release e si aggiorna con la conferma di Android. `PIRI.apk` viene
-pubblicato solo con i segreti `PIRI_ANDROID_KEYSTORE` (un PKCS#12 in base64, chiave `piri`) e
+L'app Android segnala le stesse release e si aggiorna con la conferma di Android. Per
+pubblicare servono i segreti `PIRI_ANDROID_KEYSTORE` (un PKCS#12 in base64, chiave `piri`) e
 `PIRI_ANDROID_PASSWORD`. Android accetta un aggiornamento solo se è firmato con la stessa chiave: se
 si perde, l'app va disinstallata e installata da capo.
 
