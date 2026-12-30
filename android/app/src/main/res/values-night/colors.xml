@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="dark">true</bool>
+    <color name="back">#17181B</color>
+    <color name="soft">#222429</color>
+    <color name="ink">#F1F2F4</color>
+    <color name="dim">#9A9FA9</color>
+    <color name="accent">#2F6BFF</color>
+    <color name="bad">#FF7A7A</color>
+</resources>

@@ -5,7 +5,7 @@ use crate::{
     journal::log,
     pace::{Pace, START_BPS},
     clip::{self, Content},
-    protocol::{Answer, CLIP_PULL, CLIP_PUSH, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
+    protocol::{Answer, CLIP_PULL, CLIP_PUSH, DEVICES, Down, HELLO, PORT, PULL, PUSH, SESSION, Up},
     sys::{Cursors, Rect, capture::Screen, clipboard, desktop, input::Injector, screens, service, user},
     tailnet::{self, Network, Problem},
     transfer,
@@ -121,8 +121,9 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
     let _ = stream.set_read_timeout(Some(SILENCE));
     let _ = stream.set_write_timeout(Some(SILENCE));
     // Stato riletto adesso: un dispositivo appena rimosso dalla rete non passa.
-    let caller = tailnet::read().ok().and_then(|n| n.by_ip(from.ip()).cloned());
-    let Some(caller) = caller else {
+    let net = tailnet::read().ok();
+    let caller = net.as_ref().and_then(|n| n.by_ip(from.ip()).cloned());
+    let (Some(net), Some(caller)) = (net, caller) else {
         log(&format!("rifiutato {}: non è un tuo dispositivo", from.ip()));
         let _ = Down::Answer(Answer::Refused).write(&mut stream);
         return;
@@ -137,6 +138,11 @@ fn welcome(mut stream: TcpStream, from: SocketAddr, current: &Current) {
     }
     let mut purpose = [0];
     if stream.read_exact(&mut purpose).is_err() {
+        return;
+    }
+    if purpose[0] == DEVICES {
+        let _ = Down::Answer(Answer::Accepted).write(&mut stream);
+        let _ = Down::Devices(net.pcs_json()).write(&mut stream);
         return;
     }
     if purpose[0] != SESSION {

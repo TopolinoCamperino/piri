@@ -97,6 +97,13 @@ impl Network {
     pub fn by_ip(&self, ip: IpAddr) -> Option<&Device> {
         self.mine.iter().find(|d| d.ip == ip)
     }
+
+    /// Questo PC e gli altri PC Windows dello stesso account, per chi non può leggere Tailscale da sé.
+    pub fn pcs_json(&self) -> String {
+        let pc = |d: &Device, online| serde_json::json!({ "id": d.id, "name": d.name, "ip": d.ip, "online": online });
+        let others = self.mine.iter().filter(|d| d.windows).map(|d| pc(d, d.online));
+        serde_json::Value::from_iter([pc(&self.me, true)].into_iter().chain(others)).to_string()
+    }
 }
 
 #[cfg(feature = "dev")]
@@ -151,6 +158,15 @@ mod tests {
         assert_eq!(net.by_ip("100.64.0.3".parse().unwrap()).unwrap().id, "n3");
         assert!(net.by_ip("100.64.0.4".parse().unwrap()).is_none(), "altro account");
         assert!(net.by_ip("100.64.0.5".parse().unwrap()).is_none(), "dispositivo con tag");
+    }
+
+    #[test]
+    fn phones_get_only_the_pcs_of_the_same_account() {
+        let json = parse(STATUS.as_bytes()).unwrap().pcs_json();
+        let list: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let brief: Vec<_> = list.iter().map(|d| (d["name"].as_str().unwrap(), d["online"].as_bool().unwrap())).collect();
+        assert_eq!(brief, [("casa", true), ("PORTATILE", true), ("ufficio", false)]);
+        assert_eq!(list[0]["ip"], "100.64.0.1");
     }
 
     #[test]

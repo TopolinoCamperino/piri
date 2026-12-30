@@ -12,6 +12,9 @@ pub const PULL: u8 = 2;
 /// Immagini e file degli appunti, verso chi è controllato e da chi è controllato.
 pub const CLIP_PUSH: u8 = 3;
 pub const CLIP_PULL: u8 = 4;
+/// L'elenco dei PC. Un telefono non può leggere lo stato di Tailscale, quindi lo chiede a un PC.
+/// Le versioni che non lo conoscono rispondono `Refused`, perciò HELLO non cambia.
+pub const DEVICES: u8 = 5;
 
 /// Il più grande messaggio accettato da chi guarda (un fotogramma).
 pub const MAX_DOWN: usize = 32 << 20;
@@ -72,6 +75,8 @@ pub enum Down {
     Clipboard(String),
     /// Sono stati copiati un'immagine o dei file: si prendono con `CLIP_PULL`.
     ClipboardOffer,
+    /// Risposta a `DEVICES`, in JSON: per ogni PC id, name, ip, online. Il primo è chi risponde.
+    Devices(String),
 }
 
 pub fn bad(what: &str) -> io::Error {
@@ -159,6 +164,7 @@ impl Down {
             Down::Ping => write_frame(w, 6, &[]),
             Down::Clipboard(text) => write_frame(w, 7, &[text.as_bytes()]),
             Down::ClipboardOffer => write_frame(w, 8, &[]),
+            Down::Devices(json) => write_frame(w, 9, &[json.as_bytes()]),
         }
     }
 
@@ -176,6 +182,7 @@ impl Down {
             (6, []) => Down::Ping,
             (7, _) => Down::Clipboard(text(b)?),
             (8, []) => Down::ClipboardOffer,
+            (9, _) => Down::Devices(text(b)?),
             _ => return Err(bad("messaggio sconosciuto")),
         })
     }
@@ -219,6 +226,7 @@ mod tests {
             Down::Ping,
             Down::Clipboard("così\r\n".into()),
             Down::ClipboardOffer,
+            Down::Devices("[]".into()),
         ];
         let mut buf = Vec::new();
         all.iter().for_each(|m| m.write(&mut buf).unwrap());
