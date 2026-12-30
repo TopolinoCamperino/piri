@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="back">#FFFFFF</color>
+    <color name="soft">#F4F5F7</color>
+    <color name="ink">#17181B</color>
+    <color name="dim">#6B7280</color>
+    <color name="accent">#2F6BFF</color>
+    <color name="good">#22A565</color>
+    <color name="bad">#C93A3A</color>
+    <color name="ripple">#40808080</color>
+    <color name="white">#F1F2F4</color>
+    <color name="clear">#00000000</color>
+    <!-- Durante la sessione, sempre scuri come sul PC. -->
+    <color name="night">#101113</color>
+    <color name="night_bar">#1C1E22</color>
+    <color name="night_key">#33363D</color>
+    <color name="night_handle">#E01C1E22</color>
+    <color name="night_dim">#9A9FA9</color>
+    <color name="accent_soft">#7AA0FF</color>
+    <color name="scrim">#A0101113</color>
+</resources>

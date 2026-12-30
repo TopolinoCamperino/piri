@@ -156,7 +156,7 @@ fn session(to: SocketAddr, shared: &Arc<Shared>, events: &Sender<Up>, rx: Receiv
                 thread::spawn(move || report(&s, &n, copy, |watch| pull_clipboard(to, id, seen, watch)));
             }
             Down::Ping => {}
-            Down::Answer(_) => break,
+            Down::Answer(_) | Down::Devices(_) => break,
         }
     }
     let _ = stream.shutdown(Shutdown::Both);

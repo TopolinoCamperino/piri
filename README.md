@@ -1,7 +1,7 @@
 # PIRI
 
 Schermo, mouse e tastiera dei tuoi PC Windows, attraverso la tua rete Tailscale.
-Un solo `.exe`, nessun server, nessun account.
+Un solo `.exe`, nessun server, nessun account. Si controllano anche da un telefono [Android](#android).
 
 ## Uso
 
@@ -23,6 +23,37 @@ tutto e ciò che i gestori di password marcano come riservato. Taglia (Ctrl+X) c
 **File.** Trascina file o cartelle nella finestra, oppure usa *Invia file*: arrivano in Download.
 Per il verso opposto copiali sull'altro PC (Ctrl+C) e premi *Prendi file copiati*. Un file con
 lo stesso nome non viene mai sovrascritto.
+
+## Android
+
+L'app controlla i PC dal telefono; il telefono non si può controllare. Serve Android 10 o successivo.
+
+1. Installa Tailscale sul telefono, con lo stesso account dei PC, e attivalo.
+2. Installa `PIRI.apk` dall'ultima release.
+3. Aggiungi un PC con il suo nome o indirizzo Tailscale. Se ha PIRI 0.5 o successivo, gli altri PC
+   compaiono da soli: un'app Android non può leggerli da Tailscale, quindi li chiede a quel PC.
+   Con PIRI 0.4 l'app funziona lo stesso, ma ogni PC va aggiunto a mano.
+
+| Gesto | Touchpad | Tocco diretto |
+| --- | --- | --- |
+| Tocco | clic | clic dove tocchi |
+| Tieni premuto, o due dita | clic destro | clic destro |
+| Tieni premuto e muovi | trascina | trascina |
+| Un dito | muove il puntatore | scorre |
+| Due dita | scorre | si sposta, se ingrandito |
+| Pizzico | ingrandisce | ingrandisce |
+| Tocco con tre dita | clic centrale | clic centrale |
+| Tre dita in su o in giù | apre o chiude la tastiera | uguale |
+
+Il pulsante tondo apre i comandi; si sposta trascinandolo. Sopra la tastiera ci sono i tasti che il
+telefono non ha: Ctrl, Alt, Maiusc e Win valgono per il tasto successivo, e con due tocchi restano
+premuti. Tastiere e mouse collegati al telefono funzionano come su un PC.
+
+- **File.** *Invia file*, oppure *Condividi* > PIRI da un'altra app. I file ricevuti vanno in Download.
+- **Appunti.** Come tra PC, ma Android fa leggere ciò che copi solo quando PIRI è in primo piano.
+  Con una rete a consumo immagini e file copiati sul PC si scaricano solo premendo *Prendi*.
+- **Più PC.** Tornando all'elenco la sessione resta aperta, senza video. Dopo 10 minuti il PC si
+  libera; rientrando ci si ricollega. Se cambia la rete il collegamento riparte da solo.
 
 ## Sempre raggiungibile
 
@@ -48,6 +79,11 @@ Serve il segreto `PIRI_SIGNING_KEY` (Settings > Secrets and variables > Actions)
 Ed25519 che corrisponde a `src/firma.pub`. PIRI installa solo ciò che è firmato con questa chiave.
 Se si perde, servono una nuova chiave e un'installazione a mano.
 
+L'app Android segnala le stesse release e si aggiorna con la conferma di Android. `PIRI.apk` viene
+pubblicato solo con i segreti `PIRI_ANDROID_KEYSTORE` (un PKCS#12 in base64, chiave `piri`) e
+`PIRI_ANDROID_PASSWORD`. Android accetta un aggiornamento solo se è firmato con la stessa chiave: se
+si perde, l'app va disinstallata e installata da capo.
+
 ## Chi può collegarsi
 
 Ogni dispositivo dello stesso account Tailscale, senza altre conferme. Sono esclusi gli altri
@@ -65,6 +101,7 @@ rimuovilo dalla console di Tailscale.
 ## Limiti attuali
 
 - Ctrl+Alt+Canc non si può inviare.
+- Da Android, Alt+Tab e il tasto Win di una tastiera esterna restano al telefono: usa la barra dei tasti.
 - Senza il servizio non si controllano blocco, UAC e programmi avviati come amministratore.
 - Il video è codificato dal processore; gli schermi oltre 3840x2160 arrivano a metà risoluzione.
 
@@ -76,5 +113,14 @@ Servono Rust, `g++-mingw-w64-x86-64-win32` e `nasm`. Il percorso di MinGW in
     rustup target add x86_64-pc-windows-gnu
     cargo test
     cargo build --release --target x86_64-pc-windows-gnu
+
+L'app Android richiede JDK 21 e l'SDK Android 36:
+
+    cd android
+    ./gradlew testDebugUnitTest assembleDebug
+
+La versione di prova accetta anche indirizzi fuori da Tailscale: non usarla come app vera. Quella vera
+si compila con `assembleRelease`, indicando chiave e password in `PIRI_ANDROID_KEYSTORE` (percorso del
+file) e `PIRI_ANDROID_PASSWORD`.
 
 La funzione `dev` serve solo alle prove senza Tailscale: non usarla per l'eseguibile vero.

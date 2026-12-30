@@ -48,12 +48,28 @@ jobs:
       - name: Compila
         run: cargo build --locked --release --target x86_64-pc-windows-gnu
 
+      # L'app Android si aggiunge alla release solo se c'è la sua chiave (vedi README).
+      - name: App Android
+        env:
+          KEYSTORE: ${{ secrets.PIRI_ANDROID_KEYSTORE }}
+          PIRI_ANDROID_PASSWORD: ${{ secrets.PIRI_ANDROID_PASSWORD }}
+          PIRI_ANDROID_KEYSTORE: ${{ runner.temp }}/android.p12
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::warning::Manca il segreto PIRI_ANDROID_KEYSTORE: release senza app Android"; exit 0; }
+          umask 077
+          mkdir pronto
+          printf '%s' "$KEYSTORE" | base64 -d > "$PIRI_ANDROID_KEYSTORE"
+          cd android
+          JAVA_HOME=$JAVA_HOME_21_X64 ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../pronto/PIRI.apk
+          rm "$PIRI_ANDROID_KEYSTORE"
+
       - name: Firma
         env:
           KEY: ${{ secrets.PIRI_SIGNING_KEY }}
         run: |
           umask 077
-          mkdir pronto
+          mkdir -p pronto
           cp target/x86_64-pc-windows-gnu/release/piri.exe pronto/PIRI.exe
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/firma.pem"
           { printf 'PIRI-update\0%s\0' "$VERSION"; cat pronto/PIRI.exe; } > "$RUNNER_TEMP/messaggio"

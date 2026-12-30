@@ -1,6 +1,6 @@
 [package]
 name = "piri"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 description = "PIRI: schermo, mouse e tastiera dei propri PC Windows, attraverso Tailscale"
 publish = false
